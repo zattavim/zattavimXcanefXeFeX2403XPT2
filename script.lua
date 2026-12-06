@@ -34,7 +34,7 @@ genv.AutoGuardClean = false
 genv.AutoGuardBurn = false
 genv.AutoKitchen = false
 
-llocal CONFIG = {
+local CONFIG = {
     WeaponNames = {
         "mps-5", "vector-9", "golden mps-5", "beatblaster", "skull spray",
         "ar-47", "m4", "aux-9", "raptor-12", "revolver", "gun", "pistol", "weapon", "silah", "rifle", "shotgun"
