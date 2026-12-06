@@ -1,6 +1,6 @@
 -- ==========================================
--- ROBLOX SQUID GAME X - KORUMA (GUARD) V43
--- (Biftek Al -> Patates Al -> İkisiyle Ocağa Git + Akıllı AI)
+-- ROBLOX SQUID GAME X - KORUMA (GUARD) V38.1
+-- (V38 Temeli + Akıllı Görev Optimizasyonu + Mutfak Fix)
 -- ==========================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 task.wait(1)
@@ -20,8 +20,8 @@ local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
 
 pcall(function()
     StarterGui:SetCore("SendNotification", {
-        Title = "Guard V43 AI Aktif",
-        Text = "Mutfak AI: Biftek Al -> Patates Al -> İkisiyle Ocağa Git aktif.",
+        Title = "Guard V38.1 Aktif",
+        Text = "Mutfak Biftek+Patates doğrulaması ve akıllı hedefleme aktif.",
         Duration = 5
     })
 end)
@@ -42,17 +42,17 @@ local CONFIG = {
     BodyKeywords = {"clean", "temizle", "body", "corpse", "ceset"},
     CoffinKeywords = {"coffin", "tabut", "box", "pick up", "grab", "take"},
     BurnKeywords = {"burn", "incinerator", "fire", "yak", "fırın", "interact", "furnace"},
-    KitchenBeefKeywords = {"beef", "meat", "et", "steak", "raw beef"},
-    KitchenPotatoKeywords = {"potato", "patates", "raw potato"},
-    KitchenCookKeywords = {"cook", "pişir", "stove", "oven", "grill", "pot", "pan"},
-    KitchenStoreKeywords = {"store", "depo", "fridge", "tray", "drop", "serve", "deliver", "shelf"},
-    KitchenReadyKeywords = {"cooked", "take food", "pick up food", "hazır", "meal", "dish", "plate"},
+    KitchenBeefKeywords = {"beef", "meat", "et", "steak"},
+    KitchenPotatoKeywords = {"potato", "patates"},
+    KitchenCookKeywords = {"cook", "pişir", "stove", "oven"},
+    KitchenStoreKeywords = {"store", "depo", "fridge", "tray", "drop"},
+    KitchenReadyKeywords = {"cooked", "take food", "pick up food", "hazır"},
     
     BodyBlacklist = {"coffin", "tabut", "beef", "potato", "kitchen", "cook", "store", "food"},
-    CoffinBlacklist = {"beef", "potato", "kitchen", "cook", "store", "food", "clean", "temizle", "door", "equip", "outfit", "buy", "shop", "exit"},
+    CoffinBlacklist = {"beef", "potato", "kitchen", "cook", "store", "food", "clean", "temizle", "door", "room", "equip", "outfit", "buy", "shop", "exit"},
     KitchenBlacklist = {
         "coffin", "tabut", "body", "corpse", "ceset", "burn", "incinerator", "clean", 
-        "sith", "skin", "equip", "buy", "outfit", "exit"
+        "sith", "skin", "guard", "equip", "buy", "outfit", "room", "door", "exit"
     },
 
     MovementMode = "Tween",
@@ -62,7 +62,7 @@ local CONFIG = {
     MaxFloorYDiff = 22
 }
 
-local STANDARD_CHAR_PARTS = {
+local STANDARD_LIMBS = {
     Head = true, Torso = true, UpperTorso = true, LowerTorso = true,
     LeftArm = true, RightArm = true, LeftLeg = true, RightLeg = true,
     LeftUpperArm = true, RightUpperArm = true, LeftLowerArm = true, RightLowerArm = true,
@@ -71,16 +71,7 @@ local STANDARD_CHAR_PARTS = {
     HumanoidRootPart = true, Humanoid = true, Animate = true, ["Body Colors"] = true
 }
 
-local AI_State = {
-    CoffinPhase = "PICKUP",
-    CoffinLastChange = os.clock(),
-    BaseWalkSpeed = 16,
-    -- Mutfak Adımları: GET_BEEF -> GET_POTATO -> GO_TO_STOVE -> WAIT_COOK -> TAKE_AND_STORE
-    KitchenStep = "GET_BEEF",
-    KitchenStepTime = os.clock(),
-    PromptCooldowns = {}
-}
-
+local CoffinData = { State = "PICKUP", LastChange = os.clock() }
 local Connections = {}
 local MainLoopRunning = false
 local ActiveTween = nil
@@ -90,7 +81,7 @@ local IsMoving = false
 -- ARAYÜZ (GUI)
 -- ==========================================
 local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "SGX_Guard_V43_" .. tostring(math.random(100, 999))
+ScreenGui.Name = "SGX_Guard_V38_" .. tostring(math.random(100, 999))
 ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 ScreenGui.IgnoreGuiInset = true
@@ -111,7 +102,7 @@ local FloatingBtn = Instance.new("TextButton")
 FloatingBtn.Size = UDim2.new(0, 50, 0, 50)
 FloatingBtn.Position = UDim2.new(1, -60, 0.5, -25)
 FloatingBtn.BackgroundColor3 = Color3.fromRGB(30, 33, 42)
-FloatingBtn.Text = "GRD-43"
+FloatingBtn.Text = "GRD-38"
 FloatingBtn.TextColor3 = Color3.fromRGB(0, 255, 100)
 FloatingBtn.Font = Enum.Font.GothamBold
 FloatingBtn.TextSize = 12
@@ -159,7 +150,7 @@ local TitleLabel = Instance.new("TextLabel")
 TitleLabel.Size = UDim2.new(1, -75, 1, 0)
 TitleLabel.Position = UDim2.new(0, 12, 0, 0)
 TitleLabel.BackgroundTransparency = 1
-TitleLabel.Text = "SQUID GAME X | Koruma V43 AI"
+TitleLabel.Text = "SQUID GAME X | Koruma V38.1"
 TitleLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
 TitleLabel.Font = Enum.Font.GothamBold
 TitleLabel.TextSize = 12
@@ -180,7 +171,7 @@ local StatusLabel = Instance.new("TextLabel")
 StatusLabel.Size = UDim2.new(1, -24, 0, 30)
 StatusLabel.Position = UDim2.new(0, 12, 0, 46)
 StatusLabel.BackgroundColor3 = Color3.fromRGB(28, 31, 40)
-StatusLabel.Text = " AI: V43 Bekliyor..."
+StatusLabel.Text = " Durum: V38.1 Bekliyor..."
 StatusLabel.TextColor3 = Color3.fromRGB(255, 205, 85)
 StatusLabel.Font = Enum.Font.GothamBold
 StatusLabel.TextSize = 11
@@ -189,14 +180,14 @@ StatusLabel.Parent = MainFrame
 Instance.new("UICorner", StatusLabel).CornerRadius = UDim.new(0, 8)
 
 local function updateUIStatus(text)
-    if StatusLabel then StatusLabel.Text = " AI: " .. text end
+    if StatusLabel then StatusLabel.Text = " Durum: " .. text end
 end
 
 local ExecBtn = Instance.new("TextButton")
 ExecBtn.Size = UDim2.new(1, -24, 0, 36)
 ExecBtn.Position = UDim2.new(0, 12, 0, 86)
 ExecBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 60)
-ExecBtn.Text = "1. OTO-İNFAZ (AKILLI HEDEF AI): KAPALI"
+ExecBtn.Text = "1. OTO-İNFAZ (100% İSABET): KAPALI"
 ExecBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 ExecBtn.Font = Enum.Font.GothamBold
 ExecBtn.TextSize = 11
@@ -207,10 +198,10 @@ local CleanBtn = Instance.new("TextButton")
 CleanBtn.Size = UDim2.new(1, -24, 0, 36)
 CleanBtn.Position = UDim2.new(0, 12, 0, 128)
 CleanBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 60)
-CleanBtn.Text = "2. BÖLGESEL TEMİZLİK (ROTA AI): KAPALI"
+CleanBtn.Text = "2. BÖLGESEL BEDEN TEMİZLİĞİ: KAPALI"
 CleanBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 CleanBtn.Font = Enum.Font.GothamBold
-CleanBtn.TextSize = 11
+CleanBtn.TextSize = 12
 CleanBtn.Parent = MainFrame
 Instance.new("UICorner", CleanBtn).CornerRadius = UDim.new(0, 8)
 
@@ -218,7 +209,7 @@ local BurnBtn = Instance.new("TextButton")
 BurnBtn.Size = UDim2.new(1, -24, 0, 36)
 BurnBtn.Position = UDim2.new(0, 12, 0, 170)
 BurnBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 60)
-BurnBtn.Text = "3. OTO TABUT (ANTI-STUCK AI): KAPALI"
+BurnBtn.Text = "3. OTO TABUT (V38 SIRALI DÖNGÜ): KAPALI"
 BurnBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 BurnBtn.Font = Enum.Font.GothamBold
 BurnBtn.TextSize = 11
@@ -229,7 +220,7 @@ local KitchenBtn = Instance.new("TextButton")
 KitchenBtn.Size = UDim2.new(1, -24, 0, 36)
 KitchenBtn.Position = UDim2.new(0, 12, 0, 212)
 KitchenBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 60)
-KitchenBtn.Text = "4. KITCHEN OTO-FARM (ZEKİ AI): KAPALI"
+KitchenBtn.Text = "4. KITCHEN OTO-FARM (ZEKİ YAPAY ZEKA): KAPALI"
 KitchenBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 KitchenBtn.Font = Enum.Font.GothamBold
 KitchenBtn.TextSize = 10
@@ -248,19 +239,14 @@ ModeBtn.Parent = MainFrame
 Instance.new("UICorner", ModeBtn).CornerRadius = UDim.new(0, 8)
 
 -- ==========================================
--- YARDIMCI FONKSİYONLAR & DURUM DOĞRULAMA
+-- YARDIMCI FONKSİYONLAR & KARAKTER KONTROLÜ
 -- ==========================================
 local function getCharacterParts()
     local character = LocalPlayer.Character
     if not character then return nil, nil, nil end
     local rootPart = character:FindFirstChild("HumanoidRootPart")
     local humanoid = character:FindFirstChildOfClass("Humanoid")
-    if rootPart and humanoid and humanoid.Health > 0 then
-        if humanoid.WalkSpeed >= 15 and humanoid.WalkSpeed <= 24 then
-            AI_State.BaseWalkSpeed = humanoid.WalkSpeed
-        end
-        return character, rootPart, humanoid
-    end
+    if rootPart and humanoid and humanoid.Health > 0 then return character, rootPart, humanoid end
     return nil, nil, nil
 end
 
@@ -271,19 +257,20 @@ local function isSafePos(pos, myRootPos)
     return true
 end
 
-local function matchesKeywords(str, keywords)
-    local lower = string.lower(str or "")
+local function matchesAnyKeyword(text, keywords)
+    local lower = string.lower(text or "")
     for _, kw in ipairs(keywords) do
         if string.find(lower, kw, 1, true) then return true end
     end
     return false
 end
 
+-- Eşya almadan önce eldeki silahı indirir (prompt engellemesini önler)
 local function unequipWeaponIfHeld()
     local char, _, humanoid = getCharacterParts()
     if not char or not humanoid then return end
     for _, child in ipairs(char:GetChildren()) do
-        if child:IsA("Tool") and matchesKeywords(child.Name, CONFIG.WeaponNames) then
+        if child:IsA("Tool") and matchesAnyKeyword(child.Name, CONFIG.WeaponNames) then
             pcall(function() humanoid:UnequipTools() end)
             task.wait(0.1)
             break
@@ -291,38 +278,56 @@ local function unequipWeaponIfHeld()
     end
 end
 
--- Etkileşim öncesi karakter üzerindeki nesne ve attribute imzasını alır
-local function getCharacterSignature()
-    local sig = { count = 0, attrHash = "" }
+-- Karakterin elinde veya attribute'larında belirli bir malzeme/eşya var mı kontrol eder
+local function hasCarriedMatch(keywords)
     local char = LocalPlayer.Character
-    local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+    if not char then return false end
 
+    for _, child in ipairs(char:GetChildren()) do
+        if not STANDARD_LIMBS[child.Name] and not child:IsA("Script") and not child:IsA("LocalScript") then
+            if matchesAnyKeyword(child.Name, keywords) then
+                return true
+            end
+        end
+    end
+
+    local ok, attrs = pcall(function() return char:GetAttributes() end)
+    if ok and type(attrs) == "table" then
+        for k, v in pairs(attrs) do
+            if (v == true or (type(v) == "string" and v ~= "") or (type(v) == "number" and v > 0)) then
+                if matchesAnyKeyword(tostring(k) .. " " .. tostring(v), keywords) then
+                    return true
+                end
+            end
+        end
+    end
+
+    return false
+end
+
+-- Etkileşim öncesi karakter üzerindeki nesne ve attribute durumunu kaydeder
+local function getCharacterSnapshot()
+    local count = 0
+    local attrStr = ""
+    local char = LocalPlayer.Character
     if char then
         for _, child in ipairs(char:GetChildren()) do
-            if not STANDARD_CHAR_PARTS[child.Name] and not child:IsA("Script") and not child:IsA("LocalScript") then
-                sig.count = sig.count + 1
+            if not STANDARD_LIMBS[child.Name] and not child:IsA("Script") and not child:IsA("LocalScript") then
+                count = count + 1
             end
         end
         local ok, attrs = pcall(function() return char:GetAttributes() end)
         if ok and type(attrs) == "table" then
             for k, v in pairs(attrs) do
-                sig.attrHash = sig.attrHash .. tostring(k) .. "=" .. tostring(v) .. ";"
+                attrStr = attrStr .. tostring(k) .. "=" .. tostring(v) .. ";"
             end
         end
     end
-    if backpack then
-        sig.count = sig.count + #backpack:GetChildren()
-    end
-    return sig
-end
-
-local function hasSignatureChanged(oldSig)
-    local newSig = getCharacterSignature()
-    return (newSig.count ~= oldSig.count) or (newSig.attrHash ~= oldSig.attrHash)
+    return count, attrStr
 end
 
 -- ==========================================
--- UZAMSAL AI: ATTACHMENT DESTEKLİ PROMPT SEÇİCİ
+-- AKILLI KELİME ARAMA & EN YAKIN PROMPT GETİRİCİ
 -- ==========================================
 local function getPromptPos(desc)
     if not desc or not desc.Parent then return nil end
@@ -335,41 +340,28 @@ local function getPromptPos(desc)
         if parent.PrimaryPart then return parent.PrimaryPart.Position end
         return parent:GetPivot().Position
     else
-        local ancestorPart = parent:FindFirstAncestorWhichIsA("BasePart")
-        if ancestorPart then return ancestorPart.Position end
-        local ancestorModel = parent:FindFirstAncestorWhichIsA("Model")
-        if ancestorModel then return ancestorModel:GetPivot().Position end
+        local partAncestor = parent:FindFirstAncestorWhichIsA("BasePart")
+        if partAncestor then return partAncestor.Position end
+        local modelAncestor = parent:FindFirstAncestorWhichIsA("Model")
+        if modelAncestor then return modelAncestor:GetPivot().Position end
     end
     return nil
 end
 
-local function isPromptOnCooldown(prompt)
-    local expiry = AI_State.PromptCooldowns[prompt]
-    if expiry and os.clock() < expiry then return true end
-    AI_State.PromptCooldowns[prompt] = nil
-    return false
-end
-
-local function markPromptCooldown(prompt, seconds)
-    if prompt then
-        AI_State.PromptCooldowns[prompt] = os.clock() + (seconds or 1.5)
-    end
-end
-
-local function getSmartPrompt(includeKws, excludeKws, ignoreEnabled, maxDistLimit)
+local function getPrompt(includeKws, excludeKws, ignoreEnabled, maxDistLimit)
     local _, myRoot, _ = getCharacterParts()
     local bestPrompt = nil
     local bestDist = maxDistLimit or math.huge
 
     for _, desc in ipairs(Workspace:GetDescendants()) do
         if desc:IsA("ProximityPrompt") and desc.Parent then
-            if (ignoreEnabled or desc.Enabled) and not isPromptOnCooldown(desc) then
+            if ignoreEnabled or desc.Enabled then
                 local pos = getPromptPos(desc)
                 if pos then
                     local directText = string.lower((desc.ActionText or "") .. " " .. (desc.ObjectText or "") .. " " .. desc.Name .. " " .. desc.Parent.Name)
-                    local searchText = directText
-                    if desc.Parent:IsA("Attachment") and desc.Parent.Parent then
-                        searchText = searchText .. " " .. string.lower(desc.Parent.Parent.Name)
+                    local fullText = directText
+                    if desc.Parent.Parent then
+                        fullText = fullText .. " " .. string.lower(desc.Parent.Parent.Name)
                     end
 
                     local blacklisted = false
@@ -382,7 +374,7 @@ local function getSmartPrompt(includeKws, excludeKws, ignoreEnabled, maxDistLimi
                     if not blacklisted and includeKws then
                         local matched = false
                         for _, inc in ipairs(includeKws) do
-                            if string.find(searchText, inc, 1, true) then matched = true; break end
+                            if string.find(fullText, inc, 1, true) then matched = true; break end
                         end
 
                         if matched then
@@ -411,7 +403,7 @@ local function getOvenPrompt()
     local bestDist = math.huge
 
     for _, desc in ipairs(Workspace:GetDescendants()) do
-        if desc:IsA("ProximityPrompt") and desc.Enabled and not isPromptOnCooldown(desc) then
+        if desc:IsA("ProximityPrompt") and desc.Enabled then
             local act = string.lower(desc.ActionText or "")
             local pName = desc.Parent and string.lower(desc.Parent.Name) or ""
             if act == "interact" or string.find(act, "burn") or string.find(pName, "burn") or string.find(pName, "incin") or string.find(pName, "oven") then
@@ -435,7 +427,7 @@ local function getOvenPrompt()
 end
 
 -- ==========================================
--- COFFIN ROOM KONTROLÜ (V43 RADAR)
+-- COFFIN ROOM KONTROLÜ (V38 RADAR)
 -- ==========================================
 local function isInCoffinRoom(rootPart)
     if not rootPart then return false end
@@ -445,23 +437,32 @@ local function isInCoffinRoom(rootPart)
     local ovenPrompt = getOvenPrompt()
     if ovenPrompt then
         local ovenPos = getPromptPos(ovenPrompt)
-        if ovenPos and (rootPart.Position - ovenPos).Magnitude <= maxDistance and math.abs(rootPart.Position.Y - ovenPos.Y) <= maxYDiff then
-            return true
+        if ovenPos then
+            local dist = (rootPart.Position - ovenPos).Magnitude
+            local yDiff = math.abs(rootPart.Position.Y - ovenPos.Y)
+            if dist <= maxDistance and yDiff <= maxYDiff then
+                return true
+            end
         end
     end
     
-    local coffinPrompt = getSmartPrompt(CONFIG.CoffinKeywords, CONFIG.CoffinBlacklist, false, maxDistance)
+    local coffinPrompt = getPrompt(CONFIG.CoffinKeywords, CONFIG.CoffinBlacklist, false, maxDistance)
     if coffinPrompt then
         local coffinPos = getPromptPos(coffinPrompt)
-        if coffinPos and (rootPart.Position - coffinPos).Magnitude <= maxDistance and math.abs(rootPart.Position.Y - coffinPos.Y) <= maxYDiff then
-            return true
+        if coffinPos then
+            local dist = (rootPart.Position - coffinPos).Magnitude
+            local yDiff = math.abs(rootPart.Position.Y - coffinPos.Y)
+            if dist <= maxDistance and yDiff <= maxYDiff then
+                return true
+            end
         end
     end
+    
     return false
 end
 
 -- ==========================================
--- HAREKET MOTORU & PROMPT TETİKLEYİCİ
+-- HAREKET MOTORU & PROMPT ETKİLEŞİMİ
 -- ==========================================
 table.insert(Connections, RunService.Stepped:Connect(function()
     if IsMoving and CONFIG.NoclipOnMove and LocalPlayer.Character then
@@ -471,16 +472,16 @@ table.insert(Connections, RunService.Stepped:Connect(function()
     end
 end))
 
-local function moveToPosition(targetPos, speedMultiplier, customOffset)
+local function moveToPosition(targetPos, speedMultiplier)
     local _, rootPart, humanoid = getCharacterParts()
     if not rootPart or not humanoid then return false end
     if not isSafePos(targetPos, rootPart.Position) then return false end
 
     local multiplier = speedMultiplier or 1
-    local safeOffset = customOffset or Vector3.new(0.5, 1.8, 0.5)
+    local safeOffset = Vector3.new(0.6, 2.0, 0.6)
     local dest = targetPos + safeOffset
 
-    if (rootPart.Position - dest).Magnitude <= 2.8 then
+    if (rootPart.Position - dest).Magnitude <= 3.0 then
         return true
     end
 
@@ -530,9 +531,8 @@ end
 local function firePrompt(prompt, rootPart, targetPos, fastMode)
     if not prompt or not prompt.Parent or not targetPos then return false end
     
-    local maxActDist = math.max((prompt.MaxActivationDistance or 10) + 12, 26)
     local distance = (rootPart.Position - targetPos).Magnitude
-    if distance > maxActDist then return false end 
+    if distance > 30 then return false end 
     
     if not fastMode then
         local lookPos = Vector3.new(targetPos.X, rootPart.Position.Y, targetPos.Z)
@@ -564,7 +564,7 @@ local function firePrompt(prompt, rootPart, targetPos, fastMode)
 end
 
 -- ==========================================
--- GÖREV 1: OTO-İNFAZ (AKILLI HEDEF SKORLAMA AI)
+-- GÖREV 1: OTO-İNFAZ (AKILLI EN YAKIN HEDEF)
 -- ==========================================
 local function equipWeapon()
     local _, _, humanoid = getCharacterParts()
@@ -587,10 +587,13 @@ local function equipWeapon()
     return nil
 end
 
-local function findBestEliminatedTarget(myRoot)
-    local bestChar = nil
-    local bestDist = math.huge
+local function checkAndExecuteTargets()
+    if not genv.AutoGuardExecute then return false end
+    local _, rootPart, humanoid = getCharacterParts()
+    if not rootPart then return false end
 
+    local targetChar = nil
+    local bestDist = math.huge
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer and plr.Character and plr.Character:FindFirstChild("Humanoid") and plr.Character.Humanoid.Health > 0 then
             local tRoot = plr.Character:FindFirstChild("HumanoidRootPart")
@@ -599,126 +602,119 @@ local function findBestEliminatedTarget(myRoot)
                 for _, desc in ipairs(plr.Character:GetDescendants()) do
                     if (desc:IsA("Highlight") and desc.FillColor.R > 0.5 and desc.FillColor.G < 0.5)
                         or (desc:IsA("TextLabel") and string.find(string.lower(desc.Text), "eliminated")) then
-                        isEliminated = true
-                        break
+                        isEliminated = true; break
                     end
                 end
                 if isEliminated then
-                    local dist = (myRoot.Position - tRoot.Position).Magnitude
+                    local dist = (rootPart.Position - tRoot.Position).Magnitude
                     if dist < bestDist then
                         bestDist = dist
-                        bestChar = plr.Character
+                        targetChar = plr.Character
                     end
                 end
             end
         end
     end
-    return bestChar
-end
-
-local function checkAndExecuteTargets()
-    if not genv.AutoGuardExecute then return false end
-    local _, rootPart, humanoid = getCharacterParts()
-    if not rootPart then return false end
-
-    local targetChar = findBestEliminatedTarget(rootPart)
-    if not targetChar then return false end
-
-    local weapon = equipWeapon()
-    if not weapon then updateUIStatus("İnfaz AI: Silah Aranıyor..."); return false end
-    task.wait(0.15)
     
-    updateUIStatus("İnfaz AI: " .. targetChar.Name)
-    local execStartTime = os.clock()
-    local executed = false
-    
-    if humanoid then humanoid.AutoRotate = false end
-    local tRoot = targetChar:FindFirstChild("HumanoidRootPart") or targetChar:FindFirstChild("Head")
-    if not tRoot then return false end
+    if targetChar then
+        local weapon = equipWeapon()
+        if not weapon then updateUIStatus("Silah Aranıyor..."); return false end
+        task.wait(0.2) 
+        
+        updateUIStatus("İnfaz Ediliyor: " .. targetChar.Name)
+        local execStartTime = os.clock()
+        local executed = false
+        
+        if humanoid then humanoid.AutoRotate = false end
+        local tRoot = targetChar:FindFirstChild("HumanoidRootPart") or targetChar:FindFirstChild("Head")
+        if not tRoot then return false end
 
-    local origSize = tRoot.Size
-    local origTrans = tRoot.Transparency
-    local origCamType = Camera and Camera.CameraType or Enum.CameraType.Custom
-    local origMouseBehavior = UserInputService.MouseBehavior
+        local origSize = tRoot.Size
+        local origTrans = tRoot.Transparency
+        local origCamType = Camera and Camera.CameraType or Enum.CameraType.Custom
+        local origMouseBehavior = UserInputService.MouseBehavior
 
-    pcall(function()
-        tRoot.Size = Vector3.new(4, 4, 4)
-        tRoot.Transparency = 1
-        if Camera then Camera.CameraType = Enum.CameraType.Scriptable end
-        UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
-    end)
-    
-    local aimConn
-    aimConn = RunService.RenderStepped:Connect(function()
-        if targetChar and tRoot and rootPart and targetChar:FindFirstChild("Humanoid") and targetChar.Humanoid.Health > 0 then
-            local velocity = tRoot.AssemblyLinearVelocity
-            local aimPos = tRoot.Position + (velocity * 0.08)
-            local forwardDir = tRoot.CFrame.LookVector
-            local standPos = aimPos + (forwardDir * 8)
-            standPos = Vector3.new(standPos.X, aimPos.Y, standPos.Z)
-            
-            pcall(function()
-                UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
-                local lookCFrame = CFrame.lookAt(standPos, aimPos)
-                rootPart.CFrame = lookCFrame
-                if Camera then
-                    local camOffset = lookCFrame * CFrame.new(0, 1.5, 4)
-                    Camera.CFrame = CFrame.lookAt(camOffset.Position, aimPos)
-                end
-            end)
-        end
-    end)
+        pcall(function()
+            tRoot.Size = Vector3.new(4, 4, 4)
+            tRoot.Transparency = 1
+            if Camera then Camera.CameraType = Enum.CameraType.Scriptable end
+            UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+        end)
+        
+        local aimConn
+        aimConn = RunService.RenderStepped:Connect(function()
+            if targetChar and tRoot and rootPart and targetChar:FindFirstChild("Humanoid") and targetChar.Humanoid.Health > 0 then
+                local velocity = tRoot.AssemblyLinearVelocity
+                local aimPos = tRoot.Position + (velocity * 0.08) 
+                
+                local forwardDir = tRoot.CFrame.LookVector
+                local distance = 8
+                
+                local standPos = aimPos + (forwardDir * distance)
+                standPos = Vector3.new(standPos.X, aimPos.Y, standPos.Z)
+                
+                pcall(function()
+                    UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+                    local lookCFrame = CFrame.lookAt(standPos, aimPos)
+                    rootPart.CFrame = lookCFrame
+                    
+                    if Camera then
+                        local camOffset = lookCFrame * CFrame.new(0, 1.5, 4)
+                        Camera.CFrame = CFrame.lookAt(camOffset.Position, aimPos)
+                    end
+                end)
+            end
+        end)
 
-    RunService.RenderStepped:Wait()
-    pcall(function() weapon:Activate() end)
-    
-    while targetChar and targetChar:FindFirstChild("Humanoid") and targetChar.Humanoid.Health > 0 and genv.AutoGuardExecute do
-        if os.clock() - execStartTime > 5 then break end 
-        IsMoving = true
+        RunService.RenderStepped:Wait()
         pcall(function() weapon:Activate() end)
-        task.wait(0.05) 
-        executed = true
-    end
-    
-    if aimConn then aimConn:Disconnect() end
-    if humanoid then humanoid.AutoRotate = true end
-    
-    pcall(function()
-        if Camera then Camera.CameraType = origCamType end
-        UserInputService.MouseBehavior = origMouseBehavior
-        if tRoot then
-            tRoot.Size = origSize
-            tRoot.Transparency = origTrans
+        
+        while targetChar and targetChar:FindFirstChild("Humanoid") and targetChar.Humanoid.Health > 0 and genv.AutoGuardExecute do
+            if os.clock() - execStartTime > 5 then break end 
+            IsMoving = true
+            pcall(function() weapon:Activate() end)
+            task.wait(0.05) 
+            executed = true
         end
-    end)
+        
+        if aimConn then aimConn:Disconnect() end
+        if humanoid then humanoid.AutoRotate = true end
+        
+        pcall(function()
+            if Camera then Camera.CameraType = origCamType end
+            UserInputService.MouseBehavior = origMouseBehavior
+            if tRoot then
+                tRoot.Size = origSize
+                tRoot.Transparency = origTrans
+            end
+        end)
 
-    IsMoving = false
-    pcall(function() weapon:Deactivate() end)
-    return executed
+        IsMoving = false
+        pcall(function() weapon:Deactivate() end)
+        
+        return executed
+    end
+    return false
 end
 
 -- ==========================================
--- GÖREV 2: BÖLGESEL BEDEN TEMİZLİĞİ (ROTA AI)
+-- GÖREV 2: BÖLGESEL BEDEN TEMİZLİĞİ
 -- ==========================================
 local function checkAndCleanBodies()
     if not genv.AutoGuardClean then return false end
     local _, myRoot, _ = getCharacterParts()
     if not myRoot then return false end
 
-    local bodyPrompt = getSmartPrompt(CONFIG.BodyKeywords, CONFIG.BodyBlacklist, false, CONFIG.MaxCleanDistance)
+    local bodyPrompt = getPrompt(CONFIG.BodyKeywords, CONFIG.BodyBlacklist, false, CONFIG.MaxCleanDistance)
     if bodyPrompt then
         local targetPos = getPromptPos(bodyPrompt)
         if isSafePos(targetPos, myRoot.Position) then
-            updateUIStatus("Temizlik AI: En Yakın Hedef...")
+            updateUIStatus("Hızlı Beden Temizliği...")
             if moveToPosition(targetPos, 1.6) then
                 local _, rPart, _ = getCharacterParts()
                 if rPart then 
                     firePrompt(bodyPrompt, rPart, targetPos, true)
-                    task.wait(0.12)
-                    if bodyPrompt and bodyPrompt.Parent and bodyPrompt.Enabled then
-                        firePrompt(bodyPrompt, rPart, targetPos, true)
-                        markPromptCooldown(bodyPrompt, 1.5)
-                    end
+                    task.wait(0.1) 
                     return true 
                 end
             end
@@ -728,11 +724,11 @@ local function checkAndCleanBodies()
 end
 
 -- ==========================================
--- GÖREV 3: OTO TABUT (ANTI-STUCK AI)
+-- GÖREV 3: OTO TABUT (Kati Coffin Room Kontrollü)
 -- ==========================================
-local function setCoffinPhase(newPhase)
-    AI_State.CoffinPhase = newPhase
-    AI_State.CoffinLastChange = os.clock()
+local function setCoffinState(newState)
+    CoffinData.State = newState
+    CoffinData.LastChange = os.clock()
 end
 
 local function checkAndBurnCoffins()
@@ -741,42 +737,42 @@ local function checkAndBurnCoffins()
     if not myRoot then return false end
     
     if not isInCoffinRoom(myRoot) then
-        updateUIStatus("Tabut AI: Coffin Room bekleniyor!")
-        task.wait(1.2)
+        updateUIStatus("Uyarı: Coffin Room'da olmalısınız!")
+        task.wait(1.5)
         return false 
     end
 
-    if os.clock() - AI_State.CoffinLastChange > 10 then
-        setCoffinPhase("PICKUP")
+    if os.clock() - CoffinData.LastChange > 10 then
+        setCoffinState("PICKUP")
     end
     
-    if AI_State.CoffinPhase == "PICKUP" then
+    if CoffinData.State == "PICKUP" then
         unequipWeaponIfHeld()
-        local coffinPrompt = getSmartPrompt(CONFIG.CoffinKeywords, CONFIG.CoffinBlacklist, false, 80)
+        local coffinPrompt = getPrompt(CONFIG.CoffinKeywords, CONFIG.CoffinBlacklist, false, 80)
         if coffinPrompt then
             local targetPos = getPromptPos(coffinPrompt)
             if targetPos then
-                updateUIStatus("Tabut AI [1/3]: Alınıyor")
-                if moveToPosition(targetPos, 0.85) then 
+                updateUIStatus("1. Adım: Tabut Alınıyor")
+                if moveToPosition(targetPos, 0.8) then 
                     local _, rPart, _ = getCharacterParts()
                     if rPart then 
                         firePrompt(coffinPrompt, rPart, targetPos, false)
-                        task.wait(0.45)
+                        task.wait(0.5)
                         if coffinPrompt and coffinPrompt.Parent and coffinPrompt.Enabled then
                             firePrompt(coffinPrompt, rPart, targetPos, true)
-                            task.wait(0.35)
+                            task.wait(0.3)
                         end
-                        setCoffinPhase("WALK_TO_OVEN")
+                        setCoffinState("WALK_TO_OVEN")
                         return true
                     end
                 end
             end
         else
-            updateUIStatus("Tabut AI: Yeni tabut bekleniyor...")
+            updateUIStatus("Tabut: Bekleniyor/Aranıyor...")
         end
 
-    elseif AI_State.CoffinPhase == "WALK_TO_OVEN" then
-        updateUIStatus("Tabut AI [2/3]: Fırına Gidiliyor")
+    elseif CoffinData.State == "WALK_TO_OVEN" then
+        updateUIStatus("2. Adım: Fırına Yürünüyor")
         local ovenPos
         local ovenP = getOvenPrompt()
         if ovenP then ovenPos = getPromptPos(ovenP) end
@@ -784,8 +780,8 @@ local function checkAndBurnCoffins()
         if not ovenPos then
             for _, desc in ipairs(Workspace:GetDescendants()) do
                 if desc:IsA("ParticleEmitter") or desc:IsA("Fire") then
-                    local pN = desc.Parent and string.lower(desc.Parent.Name) or ""
-                    if string.find(pN, "burn") or string.find(pN, "oven") or string.find(pN, "fire") then
+                    local pN = string.lower(desc.Parent.Name)
+                    if string.find(pN, "burn") or string.find(pN, "oven") or string.find(pN, "fire") or string.find(pN, "part") then
                         ovenPos = desc.Parent.Position
                         break
                     end
@@ -794,18 +790,19 @@ local function checkAndBurnCoffins()
         end
         
         if ovenPos then
-            if moveToPosition(ovenPos, 0.85) then
-                task.wait(0.2) 
-                setCoffinPhase("BURN")
+            if moveToPosition(ovenPos, 0.8) then
+                task.wait(0.3) 
+                setCoffinState("BURN")
                 return true
             end
         else
-            updateUIStatus("Tabut AI: Fırın bulunamadı, sıfırlanıyor")
-            setCoffinPhase("PICKUP")
+            updateUIStatus("Tabut: Fırın Bulunamadı!")
+            task.wait(1)
+            setCoffinState("PICKUP")
         end
 
-    elseif AI_State.CoffinPhase == "BURN" then
-        updateUIStatus("Tabut AI [3/3]: Yakılıyor")
+    elseif CoffinData.State == "BURN" then
+        updateUIStatus("3. Adım: Fırına Atılıyor")
         local burnPrompt = getOvenPrompt()
         if burnPrompt then
             local targetPos = getPromptPos(burnPrompt)
@@ -813,13 +810,13 @@ local function checkAndBurnCoffins()
                 local _, rPart, _ = getCharacterParts()
                 if rPart then 
                     firePrompt(burnPrompt, rPart, targetPos, false)
-                    task.wait(1.0)
-                    setCoffinPhase("PICKUP")
+                    task.wait(1.2) 
+                    setCoffinState("PICKUP")
                     return true
                 end
             end
         else
-            setCoffinPhase("PICKUP")
+            setCoffinState("PICKUP")
         end
     end
     
@@ -827,38 +824,31 @@ local function checkAndBurnCoffins()
 end
 
 -- ==========================================
--- GÖREV 4: AKILLI MUTFAK AI (V43)
--- (1. Biftek Al -> 2. Patates Al -> 3. İkisiyle Ocağa Git & Pişir -> 4. Tabağı Al & Depola)
+-- GÖREV 4: AKILLI KITCHEN (V38 TEMELİ + DOĞRULAMALI FIX)
 -- ==========================================
-local function setKitchenStep(newStep)
-    AI_State.KitchenStep = newStep
-    AI_State.KitchenStepTime = os.clock()
-end
-
--- Hedef malzemeye gider, etkileşime girer ve alındığını (prompt kapanması veya karakter değişimi) doğrular
-local function collectIngredientVerified(stepLabel, keywords)
+-- Malzemeye gider ve alındığını (prompt değişimi veya karakter değişimi ile) doğrular
+local function pickIngredientVerified(prompt, pos, label, keywords)
+    if not prompt or not pos then return false end
     unequipWeaponIfHeld()
-
-    local prompt = getSmartPrompt(keywords, CONFIG.KitchenBlacklist, false, 150)
-    if not prompt then return false end
-
-    local pos = getPromptPos(prompt)
-    if not pos then return false end
 
     for attempt = 1, 3 do
         if not genv.AutoKitchen then return false end
-        updateUIStatus(string.format("%s (%d/3)...", stepLabel, attempt))
+        updateUIStatus(string.format("Zeka: %s Alınıyor (%d/3)...", label, attempt))
 
-        if moveToPosition(pos, 0.85, Vector3.new(0, 1.5, 0)) then
+        if moveToPosition(pos, 0.7) then
             local _, rPart, _ = getCharacterParts()
             if rPart then
-                local beforeSig = getCharacterSignature()
+                local beforeCount, beforeAttr = getCharacterSnapshot()
                 firePrompt(prompt, rPart, pos, attempt > 1)
 
                 local waitStart = os.clock()
-                while os.clock() - waitStart < 0.45 do
-                    -- Prompt kapandıysa, yok olduysa veya karakterde nesne/attribute değiştiyse kesin alındı
-                    if (not prompt.Parent) or (not prompt.Enabled) or hasSignatureChanged(beforeSig) then
+                while os.clock() - waitStart < 0.55 do
+                    local afterCount, afterAttr = getCharacterSnapshot()
+                    if hasCarriedMatch(keywords)
+                        or afterCount ~= beforeCount
+                        or afterAttr ~= beforeAttr
+                        or (not prompt.Parent)
+                        or (not prompt.Enabled) then
                         return true
                     end
                     task.wait(0.08)
@@ -866,173 +856,140 @@ local function collectIngredientVerified(stepLabel, keywords)
             end
         end
     end
-
-    -- 3 kez tam üstünde tetiklendiyse (sınırsız kutu olabilir) bir sonraki adıma geç
-    return true
+    return false
 end
 
 local function checkAndKitchenFarm()
     if not genv.AutoKitchen then return false end
     local _, myRoot, _ = getCharacterParts()
     if not myRoot then return false end
+    
+    -- 1. Pişmiş hazır yemek varsa al ve depola (V38 Temeli)
+    local readyFood = getPrompt(CONFIG.KitchenReadyKeywords, CONFIG.KitchenBlacklist, false, 150)
+    local store = getPrompt(CONFIG.KitchenStoreKeywords, CONFIG.KitchenBlacklist, false, 150)
+    
+    if readyFood and store then
+        local readyPos = getPromptPos(readyFood)
+        local storePos = getPromptPos(store)
 
-    -- Anti-Stuck: Aynı adımda 15 saniyeden fazla takılırsa sıfırla
-    if os.clock() - AI_State.KitchenStepTime > 15 then
-        table.clear(AI_State.PromptCooldowns)
-        setKitchenStep("GET_BEEF")
-    end
-
-    local step = AI_State.KitchenStep
-
-    -- Başlangıçta ocakta önceden kalmış hazır yemek varsa önce onu depola
-    if step == "GET_BEEF" then
-        local existingReady = getSmartPrompt(CONFIG.KitchenReadyKeywords, CONFIG.KitchenBlacklist, false, 150)
-        local existingStore = getSmartPrompt(CONFIG.KitchenStoreKeywords, CONFIG.KitchenBlacklist, false, 150)
-        if existingReady and existingStore then
-            setKitchenStep("TAKE_AND_STORE")
-            step = "TAKE_AND_STORE"
-        end
-    end
-
-    -- ====================================================
-    -- ADIM 1: BİFTEĞİ AL (Ocağa gitme, önce bifteği garantile)
-    -- ====================================================
-    if step == "GET_BEEF" then
-        local gotBeef = collectIngredientVerified("Mutfak AI [1/4]: Biftek Alınıyor", CONFIG.KitchenBeefKeywords)
-        if gotBeef then
-            task.wait(0.15)
-            setKitchenStep("GET_POTATO")
-            return true
-        else
-            updateUIStatus("Mutfak AI [1/4]: Biftek bekleniyor...")
-            task.wait(0.4)
-            return false
-        end
-
-    -- ====================================================
-    -- ADIM 2: PATATESİ AL (İkisini birden almış ol)
-    -- ====================================================
-    elseif step == "GET_POTATO" then
-        local gotPotato = collectIngredientVerified("Mutfak AI [2/4]: Patates Alınıyor", CONFIG.KitchenPotatoKeywords)
-        if gotPotato then
-            task.wait(0.15)
-            setKitchenStep("GO_TO_STOVE")
-            return true
-        else
-            updateUIStatus("Mutfak AI [2/4]: Patates bekleniyor...")
-            task.wait(0.4)
-            return false
-        end
-
-    -- ====================================================
-    -- ADIM 3: İKİSİNİ ALMIŞKEN OCAĞA GİT & PİŞİR
-    -- ====================================================
-    elseif step == "GO_TO_STOVE" then
-        local stovePrompt = getSmartPrompt(CONFIG.KitchenCookKeywords, CONFIG.KitchenBlacklist, false, 150)
-        if not stovePrompt then
-            updateUIStatus("Mutfak AI [3/4]: Ocak bekleniyor...")
-            task.wait(0.4)
-            return false
-        end
-
-        local stovePos = getPromptPos(stovePrompt)
-        if stovePos then
-            updateUIStatus("Mutfak AI [3/4]: Ocağa Gidiliyor & Pişiriliyor...")
-            if moveToPosition(stovePos, 0.85, Vector3.new(0, 1.5, 0)) then
+        if readyPos and storePos then
+            updateUIStatus("Zeka: Yemek Alınıyor...")
+            if moveToPosition(readyPos, 0.7) then
                 local _, rPart, _ = getCharacterParts()
                 if rPart then
-                    -- İlk etkileşim: Malzemeleri ocağa koy / pişir
-                    firePrompt(stovePrompt, rPart, stovePos, false)
-                    task.wait(0.35)
-
-                    -- Eğer ocak prompt'u hâlâ aktifse (örn. koyduktan sonra "Cook" basmak gerekiyorsa) tekrar tetikle
-                    local stoveAgain = getSmartPrompt(CONFIG.KitchenCookKeywords, CONFIG.KitchenBlacklist, false, 25)
-                    if stoveAgain and stoveAgain.Enabled then
-                        firePrompt(stoveAgain, rPart, stovePos, true)
-                        task.wait(0.3)
+                    firePrompt(readyFood, rPart, readyPos, false)
+                    task.wait(0.25)
+                    if readyFood and readyFood.Parent and readyFood.Enabled then
+                        firePrompt(readyFood, rPart, readyPos, true)
                     end
-
-                    setKitchenStep("WAIT_COOK")
-                    return true
                 end
+                task.wait(0.25)
             end
-        end
-
-    -- ====================================================
-    -- ADIM 3.5: YEMEĞİN PİŞMESİNİ BEKLE
-    -- ====================================================
-    elseif step == "WAIT_COOK" then
-        local readyPrompt = getSmartPrompt(CONFIG.KitchenReadyKeywords, CONFIG.KitchenBlacklist, false, 150)
-        if readyPrompt then
-            setKitchenStep("TAKE_AND_STORE")
+            
+            updateUIStatus("Zeka: Yemek Depolanıyor...")
+            if moveToPosition(storePos, 0.7) then
+                local _, rPart, _ = getCharacterParts()
+                if rPart then
+                    firePrompt(store, rPart, storePos, false)
+                    task.wait(0.25)
+                    if store and store.Parent and store.Enabled and hasCarriedMatch(CONFIG.KitchenReadyKeywords) then
+                        firePrompt(store, rPart, storePos, true)
+                    end
+                end
+                task.wait(0.25)
+            end
             return true
         end
-
-        -- Eğer pişirme henüz başlamadıysa ocağa bir kez daha dokun
-        local stoveStill = getSmartPrompt(CONFIG.KitchenCookKeywords, CONFIG.KitchenBlacklist, false, 30)
-        if stoveStill and stoveStill.Enabled then
-            local actTxt = string.lower((stoveStill.ActionText or "") .. " " .. (stoveStill.ObjectText or ""))
-            if string.find(actTxt, "cook") or string.find(actTxt, "pişir") or string.find(actTxt, "start") then
-                local _, rPart, _ = getCharacterParts()
-                local sPos = getPromptPos(stoveStill)
-                if rPart and sPos then
-                    firePrompt(stoveStill, rPart, sPos, true)
-                end
-            end
-        end
-
-        updateUIStatus("Mutfak AI [3/4]: Yemek pişiyor, bekleniyor...")
-        task.wait(0.4)
-        return false
-
-    -- ====================================================
-    -- ADIM 4: PİŞMİŞ YEMEĞİ AL & DEPOYA KOY
-    -- ====================================================
-    elseif step == "TAKE_AND_STORE" then
-        unequipWeaponIfHeld()
-        local readyPrompt = getSmartPrompt(CONFIG.KitchenReadyKeywords, CONFIG.KitchenBlacklist, false, 150)
-        local storePrompt = getSmartPrompt(CONFIG.KitchenStoreKeywords, CONFIG.KitchenBlacklist, false, 150)
-
-        if readyPrompt then
-            local readyPos = getPromptPos(readyPrompt)
-            if readyPos then
-                updateUIStatus("Mutfak AI [4/4]: Pişmiş Yemek Alınıyor...")
-                if moveToPosition(readyPos, 0.85, Vector3.new(0, 1.5, 0)) then
-                    local _, rPart, _ = getCharacterParts()
-                    if rPart then
-                        firePrompt(readyPrompt, rPart, readyPos, false)
-                        task.wait(0.35)
-                        if readyPrompt and readyPrompt.Parent and readyPrompt.Enabled then
-                            firePrompt(readyPrompt, rPart, readyPos, true)
-                            task.wait(0.3)
-                        end
-                    end
-                end
-            end
-        end
-
-        if storePrompt then
-            local storePos = getPromptPos(storePrompt)
-            if storePos then
-                updateUIStatus("Mutfak AI [4/4]: Yemek Depolanıyor...")
-                if moveToPosition(storePos, 0.85, Vector3.new(0, 1.5, 0)) then
-                    local _, rPart, _ = getCharacterParts()
-                    if rPart then
-                        firePrompt(storePrompt, rPart, storePos, false)
-                        task.wait(0.35)
-                    end
-                    -- Döngü tamamlandı, yeniden Biftek alımına dön
-                    setKitchenStep("GET_BEEF")
-                    return true
-                end
-            end
-        end
-
-        setKitchenStep("GET_BEEF")
-        return false
     end
 
-    task.wait(0.35)
+    -- 2. Malzemeleri al ve pişir (V38 Temeli: Biftek -> Patates -> Ocak)
+    local stove = getPrompt(CONFIG.KitchenCookKeywords, CONFIG.KitchenBlacklist, false, 150)
+    local beef = getPrompt(CONFIG.KitchenBeefKeywords, CONFIG.KitchenBlacklist, false, 150)
+    local potato = getPrompt(CONFIG.KitchenPotatoKeywords, CONFIG.KitchenBlacklist, false, 150)
+
+    local alreadyHasBeef = hasCarriedMatch(CONFIG.KitchenBeefKeywords)
+    local alreadyHasPotato = hasCarriedMatch(CONFIG.KitchenPotatoKeywords)
+
+    -- Yarım kalmış durum kurtarma: Önceden sadece patates alınmışsa önce bifteği al, sonra ocağa git
+    if stove and alreadyHasPotato and not alreadyHasBeef and beef then
+        local beefPos = getPromptPos(beef)
+        local stovePos = getPromptPos(stove)
+        if beefPos and stovePos then
+            if not pickIngredientVerified(beef, beefPos, "Eksik Biftek", CONFIG.KitchenBeefKeywords) then
+                return false
+            end
+            task.wait(0.2)
+            updateUIStatus("Zeka: Ocağa Koyuluyor...")
+            if moveToPosition(stovePos, 0.7) then
+                local _, rPart, _ = getCharacterParts()
+                if rPart then
+                    firePrompt(stove, rPart, stovePos, false)
+                    task.wait(0.35)
+                    if stove and stove.Parent and stove.Enabled then
+                        firePrompt(stove, rPart, stovePos, true)
+                    end
+                end
+                task.wait(0.4)
+            end
+            return true
+        end
+    end
+
+    -- Tam V38 akışı: Biftek Al -> Patates Al -> Ocağa Git & Pişir
+    if stove and beef and potato then
+        local beefPos = getPromptPos(beef)
+        local potatoPos = getPromptPos(potato)
+        local stovePos = getPromptPos(stove)
+
+        if beefPos and potatoPos and stovePos then
+            -- Adım A: Önce Bifteği kesin al (alınmazsa patatese geçip takılma yapma)
+            if not alreadyHasBeef then
+                local gotBeef = pickIngredientVerified(beef, beefPos, "Biftek", CONFIG.KitchenBeefKeywords)
+                if not gotBeef then
+                    updateUIStatus("Zeka: Biftek alınamadı, tekrar deneniyor...")
+                    task.wait(0.3)
+                    return false
+                end
+                task.wait(0.2)
+            end
+
+            -- Adım B: Şimdi Patatesi kesin al (alınmazsa eksik malzemeyle ocağa gitme)
+            if not alreadyHasPotato then
+                local gotPotato = pickIngredientVerified(potato, potatoPos, "Patates", CONFIG.KitchenPotatoKeywords)
+                if not gotPotato then
+                    updateUIStatus("Zeka: Patates alınamadı, tekrar deneniyor...")
+                    task.wait(0.3)
+                    return false
+                end
+                task.wait(0.2)
+            end
+
+            -- Adım C: İkisi de alındı, şimdi Ocağa koy ve pişirmeyi başlat
+            updateUIStatus("Zeka: Ocağa Koyuluyor ve Pişiriliyor...")
+            if moveToPosition(stovePos, 0.7) then
+                local _, rPart, _ = getCharacterParts()
+                if rPart then
+                    firePrompt(stove, rPart, stovePos, false)
+                    task.wait(0.35)
+                    -- Ocak koyma + pişirme iki aşamalıysa ikinci kez tetikle
+                    if stove and stove.Parent and stove.Enabled then
+                        firePrompt(stove, rPart, stovePos, true)
+                        task.wait(0.3)
+                    end
+                end
+                task.wait(0.4)
+            end
+            return true
+        end
+    end
+    
+    if not beef or not potato then
+        updateUIStatus("Zeka: Malzeme (Et/Patates) kalmadı, bekleniyor...")
+    else
+        updateUIStatus("Zeka: Yemekler pişiyor. Yeni eylem bekleniyor...")
+    end
+    
+    task.wait(0.8) 
     return false
 end
 
@@ -1050,12 +1007,8 @@ local function startGuardLogicLoop()
             if not acted and genv.AutoKitchen then acted = checkAndKitchenFarm() end 
             if not acted and genv.AutoGuardBurn then acted = checkAndBurnCoffins() end
             
-            if not acted then
-                updateUIStatus("AI Beklemede...")
-                task.wait(0.35)
-            else
-                task.wait(0.12)
-            end
+            if not acted then updateUIStatus("Bekleniyor..."); task.wait(0.4)
+            else task.wait(0.15) end
         end)
         if not ok then task.wait(0.8) end
     end
@@ -1064,9 +1017,7 @@ local function startGuardLogicLoop()
 end
 
 local function triggerLoop()
-    if not MainLoopRunning and (genv.AutoGuardExecute or genv.AutoGuardClean or genv.AutoGuardBurn or genv.AutoKitchen) then
-        task.spawn(startGuardLogicLoop)
-    end
+    if not MainLoopRunning and (genv.AutoGuardExecute or genv.AutoGuardClean or genv.AutoGuardBurn or genv.AutoKitchen) then task.spawn(startGuardLogicLoop) end
 end
 
 -- ==========================================
@@ -1077,70 +1028,51 @@ CloseBtn.Activated:Connect(function() MainFrame.Visible = false end)
 
 ExecBtn.Activated:Connect(function()
     genv.AutoGuardExecute = not genv.AutoGuardExecute
-    if genv.AutoGuardExecute then
-        ExecBtn.BackgroundColor3 = Color3.fromRGB(46, 170, 95)
-        ExecBtn.Text = "1. OTO-İNFAZ (AKILLI HEDEF AI): AÇIK"
-        triggerLoop()
-    else
-        ExecBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 60)
-        ExecBtn.Text = "1. OTO-İNFAZ (AKILLI HEDEF AI): KAPALI"
-    end
+    if genv.AutoGuardExecute then ExecBtn.BackgroundColor3 = Color3.fromRGB(46, 170, 95); ExecBtn.Text = "1. OTO-İNFAZ (100% İSABET): AÇIK"; triggerLoop()
+    else ExecBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 60); ExecBtn.Text = "1. OTO-İNFAZ (100% İSABET): KAPALI" end
 end)
 
 CleanBtn.Activated:Connect(function()
     genv.AutoGuardClean = not genv.AutoGuardClean
-    if genv.AutoGuardClean then
-        CleanBtn.BackgroundColor3 = Color3.fromRGB(46, 170, 95)
-        CleanBtn.Text = "2. BÖLGESEL TEMİZLİK (ROTA AI): AÇIK"
-        triggerLoop()
-    else
-        CleanBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 60)
-        CleanBtn.Text = "2. BÖLGESEL TEMİZLİK (ROTA AI): KAPALI"
-    end
+    if genv.AutoGuardClean then CleanBtn.BackgroundColor3 = Color3.fromRGB(46, 170, 95); CleanBtn.Text = "2. BÖLGESEL BEDEN TEMİZLİĞİ: AÇIK"; triggerLoop()
+    else CleanBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 60); CleanBtn.Text = "2. BÖLGESEL BEDEN TEMİZLİĞİ: KAPALI" end
 end)
 
 BurnBtn.Activated:Connect(function()
     genv.AutoGuardBurn = not genv.AutoGuardBurn
     if genv.AutoGuardBurn then 
-        setCoffinPhase("PICKUP")
-        BurnBtn.BackgroundColor3 = Color3.fromRGB(46, 170, 95)
-        BurnBtn.Text = "3. OTO TABUT (ANTI-STUCK AI): AÇIK"
+        setCoffinState("PICKUP")
+        BurnBtn.BackgroundColor3 = Color3.fromRGB(46, 170, 95); 
+        BurnBtn.Text = "3. OTO TABUT (V38 SIRALI DÖNGÜ): AÇIK"; 
         triggerLoop()
     else 
-        BurnBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 60)
-        BurnBtn.Text = "3. OTO TABUT (ANTI-STUCK AI): KAPALI"
+        BurnBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 60); 
+        BurnBtn.Text = "3. OTO TABUT (V38 SIRALI DÖNGÜ): KAPALI" 
     end
 end)
 
 KitchenBtn.Activated:Connect(function()
     genv.AutoKitchen = not genv.AutoKitchen
     if genv.AutoKitchen then 
-        setKitchenStep("GET_BEEF")
-        table.clear(AI_State.PromptCooldowns)
         KitchenBtn.BackgroundColor3 = Color3.fromRGB(46, 170, 95)
-        KitchenBtn.Text = "4. KITCHEN OTO-FARM (ZEKİ AI): AÇIK"
+        KitchenBtn.Text = "4. KITCHEN OTO-FARM (ZEKİ YAPAY ZEKA): AÇIK"
         triggerLoop()
     else 
         KitchenBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 60)
-        KitchenBtn.Text = "4. KITCHEN OTO-FARM (ZEKİ AI): KAPALI"
+        KitchenBtn.Text = "4. KITCHEN OTO-FARM (ZEKİ YAPAY ZEKA): KAPALI" 
     end
 end)
 
 ModeBtn.Activated:Connect(function()
     if CONFIG.MovementMode == "Tween" then 
-        CONFIG.MovementMode = "Teleport"
-        ModeBtn.Text = "Hareket: Teleport"
+        CONFIG.MovementMode = "Teleport"; ModeBtn.Text = "Hareket: Teleport"
     else 
-        CONFIG.MovementMode = "Tween"
-        ModeBtn.Text = "Hareket: Tween (Akıcı)"
+        CONFIG.MovementMode = "Tween"; ModeBtn.Text = "Hareket: Tween" 
     end
 end)
 
 genv.GuardCleanup = function()
-    genv.AutoGuardExecute = false
-    genv.AutoGuardClean = false
-    genv.AutoGuardBurn = false
-    genv.AutoKitchen = false
+    genv.AutoGuardExecute = false; genv.AutoGuardClean = false; genv.AutoGuardBurn = false; genv.AutoKitchen = false
     if ActiveTween then pcall(function() ActiveTween:Cancel() end) end
     pcall(function()
         if Camera then Camera.CameraType = Enum.CameraType.Custom end
