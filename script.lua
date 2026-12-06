@@ -304,33 +304,58 @@ do
     end
 
     -- ------------------------------------------
-    -- 3. KELİME-SINIRI VE ÇAPRAZ FİLTRELİ PROMPT ARAMA
+    -- 3. KELİME-SINIRI, TÜRKÇE NORMALİZASYON VE ÇAPRAZ FİLTRELİ PROMPT ARAMA
     -- ------------------------------------------
-    local function getPromptSearchText(desc)
-        local parent = desc.Parent
-        local pName = parent and parent.Name or ""
-        local gpName = (parent and parent.Parent) and parent.Parent.Name or ""
-        local ggpName = (parent and parent.Parent and parent.Parent.Parent) and parent.Parent.Parent.Name or ""
-        local raw = (desc.ActionText or "") .. " " .. (desc.ObjectText or "") .. " " .. desc.Name .. " " .. pName .. " " .. gpName .. " " .. ggpName
-        return string.lower(raw)
+    local TR_CHAR_MAP = {
+        ["İ"] = "i", ["ı"] = "i",
+        ["Ş"] = "s", ["ş"] = "s",
+        ["Ğ"] = "g", ["ğ"] = "g",
+        ["Ü"] = "u", ["ü"] = "u",
+        ["Ö"] = "o", ["ö"] = "o",
+        ["Ç"] = "c", ["ç"] = "c",
+    }
+
+    -- Türkçe ve İngilizce metinleri güvenli şekilde tek biçime indirger ("FIRIN"/"fırın" -> "firin", "INCINERATOR" -> "incinerator")
+    local function normalizeText(str)
+        if not str or str == "" then return "" end
+        local folded = string.gsub(tostring(str), "[\194-\244][\128-\191]*", TR_CHAR_MAP)
+        return string.lower(folded)
     end
 
-    -- Kısa kelimeler ("et", "yak", "box") için tam kelime sınırı: "get potato" asla "et" ile eşleşmez!
+    -- localText: Kara liste için (yalnızca prompt metni + doğrudan bağlı parça; üst oda/klasör adları hariç)
+    -- fullText: Eşleştirme için (üst model/klasör bağlamı dahil)
+    local function getPromptSearchTexts(desc)
+        local parent = desc.Parent
+        local pName = parent and parent.Name or ""
+        local gp = parent and parent.Parent or nil
+        local gpName = gp and gp.Name or ""
+        local ggpName = (gp and gp.Parent) and gp.Parent.Name or ""
+
+        local directPartName = (parent and parent:IsA("Attachment") and gp and gp:IsA("BasePart")) and gpName or ""
+        local localRaw = (desc.ActionText or "") .. " " .. (desc.ObjectText or "") .. " " .. desc.Name .. " " .. pName .. " " .. directPartName
+        local fullRaw = localRaw .. " " .. gpName .. " " .. ggpName
+
+        return normalizeText(localRaw), normalizeText(fullRaw)
+    end
+
+    -- Kısa kelimeler ("et", "yak", "box") için tam kelime sınırı: "get potato" asla "et" ile eşleşmez
     local function matchesIncludeKeyword(fullText, paddedText, kw)
-        local k = string.lower(kw)
+        local k = normalizeText(kw)
+        if k == "" then return false end
         if #k <= 3 then
             return string.find(paddedText, " " .. k .. " ", 1, true) ~= nil
         end
         return string.find(fullText, k, 1, true) ~= nil
     end
 
-    -- Mutfak içi alt-görevlerin birbiriyle çakışmasını kesin engelleyen çapraz koruma
+    -- Mutfak içi alt-görevlerin birbiriyle çakışmasını engelleyen çapraz koruma
+    -- Ready listesinden "beef", "meat", "potato", "patates" çıkarıldı ("Cooked Beef" / "Beef Stew" artık engellenmez)
     local KITCHEN_CROSS_EXCLUDE = {
         Beef   = {"potato", "patates", "cook", "pişir", "stove", "oven", "store", "depo", "fridge", "tray", "cooked", "ready", "hazır"},
         Potato = {"beef", "meat", "cook", "pişir", "stove", "oven", "store", "depo", "fridge", "tray", "cooked", "ready", "hazır"},
         Cook   = {"beef", "meat", "potato", "patates", "store", "depo", "fridge", "tray", "cooked", "take food", "pick up food", "hazır"},
         Store  = {"beef", "meat", "potato", "patates", "cook", "pişir", "stove", "oven", "cooked", "take food", "pick up food"},
-        Ready  = {"beef", "meat", "potato", "patates", "store", "depo", "fridge", "drop"},
+        Ready  = {"raw", "çiğ", "store", "depo", "fridge", "drop"},
     }
 
     local function getAutoCrossExclude(includeKws)
@@ -342,17 +367,18 @@ do
         return nil
     end
 
-    local function isBlacklisted(fullText, list)
+    local function isBlacklisted(text, list)
         if not list then return false end
         for _, ex in ipairs(list) do
-            if string.find(fullText, string.lower(ex), 1, true) then
+            local normEx = normalizeText(ex)
+            if normEx ~= "" and string.find(text, normEx, 1, true) then
                 return true
             end
         end
         return false
     end
 
-    -- En yakın geçerli ve güvenli prompt'u döndürür (rastgele ilk eşleşme yerine!)
+    -- En yakın geçerli ve güvenli prompt'u döndürür
     getPrompt = function(includeKws, excludeKws, ignoreEnabled)
         local char, myRoot = getCharacterParts()
         local myPos = myRoot and myRoot.Position or nil
@@ -367,9 +393,9 @@ do
             elseif (ignoreEnabled or desc.Enabled) and not (char and desc:IsDescendantOf(char)) then
                 local parent = desc.Parent
                 if parent:IsA("BasePart") or parent:IsA("Model") or parent:IsA("Attachment") then
-                    local fullText = getPromptSearchText(desc)
+                    local localText, fullText = getPromptSearchTexts(desc)
 
-                    if not isBlacklisted(fullText, excludeKws) and not isBlacklisted(fullText, crossEx) then
+                    if not isBlacklisted(localText, excludeKws) and not isBlacklisted(localText, crossEx) then
                         local matched = false
                         if includeKws then
                             local padded = " " .. string.gsub(fullText, "[%p%c]", " ") .. " "
@@ -402,9 +428,9 @@ do
         return bestPrompt
     end
 
-    -- Mutfak ocağı veya sıradan "Interact" düğmeleriyle asla karışmayan akıllı Tabut Fırını bulucu
+    -- Mutfak ocağı veya sıradan "Interact" düğmeleriyle karışmayan Tabut Fırını bulucu
     local OVEN_EXCLUDE = {
-        "door", "exit", "room", "kitchen", "cook", "pişir", "stove",
+        "door", "exit", "kitchen", "cook", "pişir", "stove",
         "beef", "meat", "potato", "patates", "food", "store", "fridge", "tray",
         "clean", "temizle", "buy", "shop", "equip", "outfit"
     }
@@ -422,20 +448,19 @@ do
             elseif desc.Enabled and not (char and desc:IsDescendantOf(char)) then
                 local parent = desc.Parent
                 if parent:IsA("BasePart") or parent:IsA("Model") or parent:IsA("Attachment") then
-                    local fullText = getPromptSearchText(desc)
-                    if not isBlacklisted(fullText, OVEN_EXCLUDE) then
-                        local act = string.lower(desc.ActionText or "")
+                    local localText, fullText = getPromptSearchTexts(desc)
+                    if not isBlacklisted(localText, OVEN_EXCLUDE) then
+                        local act = normalizeText(desc.ActionText or "")
                         local padded = " " .. string.gsub(fullText, "[%p%c]", " ") .. " "
 
                         local hasOvenKeyword = string.find(fullText, "burn", 1, true)
                             or string.find(fullText, "incin", 1, true)
                             or string.find(fullText, "furnace", 1, true)
                             or string.find(fullText, "cremat", 1, true)
-                            or string.find(fullText, "fırın", 1, true)
+                            or string.find(fullText, "firin", 1, true)
                             or string.find(fullText, "oven", 1, true)
                             or string.find(padded, " yak ", 1, true)
 
-                        -- "interact" yalnızca yakıcı/tabut bağlamı taşıyorsa kabul edilir
                         local isContextInteract = (act == "interact") and (
                             hasOvenKeyword
                             or string.find(fullText, "coffin", 1, true)
@@ -1988,173 +2013,6 @@ do
         return false
     end
 end
-
-    -- ==========================================
-    -- 1. ÖNCELİK: HAZIR YEMEĞİ AL VE DEPOLA
-    -- ==========================================
-    local store = getPrompt(CONFIG.KitchenStoreKeywords, CONFIG.KitchenBlacklist, false)
-
-    if KitchenAI.HasReadyFood then
-        if isPromptValid(store, char) then
-            if smartInteract(store, "Zeka: Eldeki Yemek Depolanıyor...", { expectDisappear = false, baseWait = 0.35 }) then
-                KitchenAI.HasReadyFood = false
-                KitchenAI.StoreFailCount = 0
-                return true
-            else
-                KitchenAI.StoreFailCount = KitchenAI.StoreFailCount + 1
-                if KitchenAI.StoreFailCount >= 2 and not KitchenAI.UsesClientInventory then
-                    KitchenAI.HasReadyFood = false
-                    KitchenAI.StoreFailCount = 0
-                end
-            end
-            return false
-        else
-            setKitchenStatus("Zeka: Elde yemek var ama depo dolu/bulunamadı!")
-            return false
-        end
-    end
-
-    local readyFood = getPrompt(CONFIG.KitchenReadyKeywords, CONFIG.KitchenBlacklist, false)
-    if isPromptValid(readyFood, char) then
-        if isPromptValid(store, char) then
-            if smartInteract(readyFood, "Zeka: Hazır Yemek Alınıyor...", {
-                expectDisappear = true,
-                expectGainKey = "ReadyFood",
-                baseWait = 0.45,
-            }) then
-                KitchenAI.HasReadyFood = true
-
-                if not isPromptValid(store, char) then
-                    store = getPrompt(CONFIG.KitchenStoreKeywords, CONFIG.KitchenBlacklist, false)
-                end
-
-                if isPromptValid(store, char) and smartInteract(store, "Zeka: Yemek Depolanıyor...", {
-                    expectDisappear = false,
-                    baseWait = 0.35,
-                }) then
-                    KitchenAI.HasReadyFood = false
-                    KitchenAI.StoreFailCount = 0
-                    return true
-                end
-            end
-            return false
-        else
-            setKitchenStatus("Zeka: Hazır yemek var fakat depo uygun değil!")
-        end
-    end
-
-    -- ==========================================
-    -- 2. ÖNCELİK: MALZEME TOPLA VE PİŞİR
-    -- ==========================================
-    local stove = getPrompt(CONFIG.KitchenCookKeywords, CONFIG.KitchenBlacklist, false)
-
-    -- İki malzeme de doğrulanmışsa direkt boş ocağa git
-    if KitchenAI.HasBeef and KitchenAI.HasPotato then
-        if isPromptValid(stove, char) then
-            local cooked = smartInteract(stove, "Zeka: Malzemeler Ocağa Koyuluyor...", {
-                expectDisappear = true,
-                baseWait = 0.55,
-            })
-            if cooked then
-                KitchenAI.HasBeef = false
-                KitchenAI.HasPotato = false
-                KitchenAI.FlipOrder = false
-                return true
-            elseif isPromptValid(stove, char) then
-                -- KRİTİK DÜZELTME: Ocak hâlâ boş ve aktifse malzeme eksikliği/desync vardır!
-                handleStoveDesync(char)
-            end
-        else
-            setKitchenStatus("Zeka: Malzemeler hazır, boş ocak bekleniyor...")
-        end
-        return false
-    end
-
-    local beef = getPrompt(CONFIG.KitchenBeefKeywords, CONFIG.KitchenBlacklist, false)
-    local potato = getPrompt(CONFIG.KitchenPotatoKeywords, CONFIG.KitchenBlacklist, false)
-
-    local beefReady = KitchenAI.HasBeef or isPromptValid(beef, char)
-    local potatoReady = KitchenAI.HasPotato or isPromptValid(potato, char)
-
-    if isPromptValid(stove, char) and beefReady and potatoReady then
-        local stovePos = getPromptPos(stove)
-        if not stovePos then return false end
-
-        -- SADECE eksik olan malzemeleri görev listesine ekle (elinde olanı asla tekrar alma)
-        local tasks = {}
-        if not KitchenAI.HasBeef and not KitchenAI.HasPotato then
-            tasks = getOptimalIngredientOrder(myRoot.Position, beef, potato, stovePos) or {}
-        elseif not KitchenAI.HasBeef then
-            table.insert(tasks, { prompt = beef, flag = "HasBeef", key = "Beef", label = "Zeka: Eksik Et Alınıyor..." })
-        elseif not KitchenAI.HasPotato then
-            table.insert(tasks, { prompt = potato, flag = "HasPotato", key = "Potato", label = "Zeka: Eksik Patates Alınıyor..." })
-        end
-
-        for _, item in ipairs(tasks) do
-            -- Adıma başlamadan önce tekrar kontrol et (zaten alındıysa atla)
-            syncWithRealInventory(char)
-            if not KitchenAI[item.flag] then
-                local ok = smartInteract(item.prompt, item.label, {
-                    expectDisappear = false,
-                    expectGainKey = item.key,
-                    baseWait = 0.45,
-                })
-                if not ok then
-                    -- Eksik malzeme alınamadıysa ocağa boş gitme, anında çık
-                    return false
-                end
-                KitchenAI[item.flag] = true
-            end
-        end
-
-        -- Ocağa gitmeden önce iki malzemenin de gerçekten elimizde olduğunu son kez doğrula
-        syncWithRealInventory(char)
-        if not KitchenAI.HasBeef or not KitchenAI.HasPotato then
-            return false
-        end
-
-        -- Malzeme toplarken ocağı başkası kaptıysa yeni boş ocak bul
-        if not isPromptValid(stove, char) then
-            stove = getPrompt(CONFIG.KitchenCookKeywords, CONFIG.KitchenBlacklist, false)
-        end
-
-        if isPromptValid(stove, char) then
-            local cooked = smartInteract(stove, "Zeka: Ocağa Koyuluyor...", {
-                expectDisappear = true,
-                baseWait = 0.55,
-            })
-            if cooked then
-                KitchenAI.HasBeef = false
-                KitchenAI.HasPotato = false
-                KitchenAI.FlipOrder = false
-                return true
-            elseif isPromptValid(stove, char) then
-                handleStoveDesync(char)
-            end
-        else
-            setKitchenStatus("Zeka: Hedef ocak doldu, yeni boş ocak bekleniyor...")
-        end
-        return false
-    end
-
-    -- ==========================================
-    -- 3. DURUM: AKILLI BEKLEME RAPORLAMASI
-    -- ==========================================
-    if not beefReady and not potatoReady then
-        setKitchenStatus("Zeka: Et ve Patates kalmadı, yenilenmesi bekleniyor...")
-    elseif not beefReady then
-        setKitchenStatus("Zeka: Et kalmadı, bekleniyor...")
-    elseif not potatoReady then
-        setKitchenStatus("Zeka: Patates kalmadı, bekleniyor...")
-    elseif not isPromptValid(stove, char) then
-        setKitchenStatus("Zeka: Tüm ocaklar dolu, yemeklerin pişmesi bekleniyor...")
-    else
-        setKitchenStatus("Zeka: Yeni mutfak eylemi bekleniyor...")
-    end
-
-    return false
-end
-
 
 -- ==========================================
 -- ANA DÖNGÜ: MERKEZİ AI ORCHESTRATOR (GÖREV 1-2-3-4)
