@@ -61,10 +61,20 @@ local CONFIG = {
     MaxCleanDistance = 250
 }
 
+local STANDARD_CHAR_PARTS = {
+    Head = true, Torso = true, UpperTorso = true, LowerTorso = true,
+    LeftArm = true, RightArm = true, LeftLeg = true, RightLeg = true,
+    LeftUpperArm = true, RightUpperArm = true, LeftLowerArm = true, RightLowerArm = true,
+    LeftHand = true, RightHand = true, LeftUpperLeg = true, RightUpperLeg = true,
+    LeftLowerLeg = true, RightLowerLeg = true, LeftFoot = true, RightFoot = true,
+    HumanoidRootPart = true, Humanoid = true, Animate = true, ["Body Colors"] = true
+}
+
 local CoffinData = { State = "PICKUP" }
 local KitchenData = {
     HasBeef = false,
     HasPotato = false,
+    HoldingState = nil, -- "UNCOOKED", "COOKED" veya nil
     BeefAttempts = 0,
     PotatoAttempts = 0,
     CookAttempts = 0,
@@ -694,24 +704,98 @@ end
 local function resetKitchenState()
     KitchenData.HasBeef = false
     KitchenData.HasPotato = false
+    KitchenData.HoldingState = nil
     KitchenData.BeefAttempts = 0
     KitchenData.PotatoAttempts = 0
     KitchenData.CookAttempts = 0
     KitchenData.LastStepTime = os.clock()
 end
 
-local function syncKitchenHeldState()
+-- Karakterin elinde tabak/yemek olup olmadığını ve pişmiş mi pişmemiş mi olduğunu belirler
+local function getHeldKitchenState()
     local char = LocalPlayer.Character
-    if not char then return end
-    for _, desc in ipairs(char:GetDescendants()) do
-        local name = string.lower(desc.Name)
-        if string.find(name, "beef", 1, true) or string.find(name, "meat", 1, true) then
-            KitchenData.HasBeef = true
-        end
-        if string.find(name, "potato", 1, true) then
-            KitchenData.HasPotato = true
+    if not char then return nil end
+
+    local heldObj = nil
+    for _, child in ipairs(char:GetChildren()) do
+        if not STANDARD_CHAR_PARTS[child.Name]
+            and not child:IsA("Script")
+            and not child:IsA("LocalScript")
+            and not child:IsA("Accessory")
+            and not child:IsA("Shirt")
+            and not child:IsA("Pants")
+            and not child:IsA("ShirtGraphic")
+            and not child:IsA("BodyColors")
+            and not child:IsA("ForceField")
+            and not child:IsA("Highlight") then
+
+            local isWeapon = false
+            local lowerName = string.lower(child.Name)
+            for _, w in ipairs(CONFIG.WeaponNames) do
+                if string.find(lowerName, w, 1, true) then isWeapon = true; break end
+            end
+
+            if not isWeapon and (child:IsA("Tool") or child:IsA("Model") or child:IsA("BasePart")) then
+                heldObj = child
+                break
+            end
         end
     end
+
+    -- El tamamen boşsa
+    if not heldObj then
+        KitchenData.HoldingState = nil
+        return nil
+    end
+
+    -- Eldeki nesnenin ve alt parçalarının isimlerini birleştirip analiz et
+    local combinedText = string.lower(heldObj.Name)
+    for _, desc in ipairs(heldObj:GetDescendants()) do
+        combinedText = combinedText .. " " .. string.lower(desc.Name)
+    end
+
+    if string.find(combinedText, "beef", 1, true) or string.find(combinedText, "meat", 1, true) then
+        KitchenData.HasBeef = true
+    end
+    if string.find(combinedText, "potato", 1, true) then
+        KitchenData.HasPotato = true
+    end
+
+    -- 1. Pişmiş (Cooked) kontrolü (raw/uncooked değilse)
+    local isRawKeyword = string.find(combinedText, "raw", 1, true) or string.find(combinedText, "uncooked", 1, true)
+    if not isRawKeyword then
+        if string.find(combinedText, "cooked", 1, true)
+            or string.find(combinedText, "ready", 1, true)
+            or string.find(combinedText, "meal", 1, true)
+            or string.find(combinedText, "dish", 1, true)
+            or string.find(combinedText, "hazır", 1, true)
+            or string.find(combinedText, "pişmiş", 1, true) then
+            KitchenData.HoldingState = "COOKED"
+            return "COOKED"
+        end
+    end
+
+    -- 2. Pişmemiş (Beef / Potato / Raw) kontrolü
+    if isRawKeyword
+        or string.find(combinedText, "beef", 1, true)
+        or string.find(combinedText, "meat", 1, true)
+        or string.find(combinedText, "potato", 1, true)
+        or string.find(combinedText, "ingredient", 1, true) then
+        KitchenData.HoldingState = "UNCOOKED"
+        return "UNCOOKED"
+    end
+
+    -- 3. Genel tabak/yemek ismi varsa (örn. sadece "Plate" veya "Food") mevcut duruma göre karar ver
+    if KitchenData.HoldingState == "COOKED" then
+        return "COOKED"
+    end
+    if KitchenData.HoldingState == "UNCOOKED" or KitchenData.HasBeef or KitchenData.HasPotato then
+        KitchenData.HoldingState = "UNCOOKED"
+        return "UNCOOKED"
+    end
+
+    KitchenData.HoldingState = "COOKED"
+    return "COOKED"
 end
 
 local function checkAndKitchenFarm()
@@ -719,14 +803,93 @@ local function checkAndKitchenFarm()
     local _, myRoot, _ = getCharacterParts()
     if not myRoot then return false end
 
+    -- ÖNCELİK 0: Elimizde zaten tabak/nesne varsa önce onu işle ve elini boşa çıkar!
+    local heldState = getHeldKitchenState()
+
+    -- A) Elde PİŞMİŞ tabak varsa -> Store Food adımına yönel
+    if heldState == "COOKED" then
+        local store = getPrompt(CONFIG.KitchenStoreKeywords, CONFIG.KitchenBlacklist, false)
+        if store then
+            local storePos = getPromptPos(store)
+            if storePos then
+                updateUIStatus("Zeka: Eldeki Pişmiş Tabak Depolanıyor (Store Food)...")
+                if moveToPosition(storePos, 0.6) then
+                    local _, rPart, _ = getCharacterParts()
+                    if rPart then
+                        firePrompt(store, rPart, storePos, false)
+                        task.wait(0.35)
+                    end
+                    if not getHeldKitchenState() then
+                        resetKitchenState()
+                    end
+                    return true
+                end
+            end
+        end
+        updateUIStatus("Zeka: Eldeki pişmiş tabak için Store Food bekleniyor...")
+        task.wait(0.5)
+        return false
+    end
+
+    -- B) Elde PİŞMEMİŞ (beef + potatoes veya malzeme) tabak varsa -> Store Food yapma, Cook Food adımına yönel!
+    if heldState == "UNCOOKED" then
+        -- Eğer sadece biftek alındıysa ve patates henüz alınmadıysa önce patatesi tamamla
+        if KitchenData.HasBeef and not KitchenData.HasPotato and KitchenData.PotatoAttempts < 2 then
+            local potato = getPrompt(CONFIG.KitchenPotatoKeywords, CONFIG.KitchenBlacklist, false)
+            if potato then
+                local potatoPos = getPromptPos(potato)
+                if potatoPos then
+                    updateUIStatus("Zeka: Patates Alınıyor (PickUp Potatoes)...")
+                    if moveToPosition(potatoPos, 0.6) then
+                        local _, rPart, _ = getCharacterParts()
+                        if rPart then
+                            firePrompt(potato, rPart, potatoPos, false)
+                            task.wait(0.3)
+                            KitchenData.HasPotato = true
+                            KitchenData.PotatoAttempts = KitchenData.PotatoAttempts + 1
+                            KitchenData.LastStepTime = os.clock()
+                        end
+                    end
+                    return true
+                end
+            end
+        end
+
+        local activeStove = getPrompt(CONFIG.KitchenCookKeywords, CONFIG.KitchenBlacklist, false)
+        if not activeStove then
+            updateUIStatus("Zeka: Elde pişmemiş tabak var, boş ocak bekleniyor...")
+            task.wait(0.8)
+            return false
+        end
+
+        local activeStovePos = getPromptPos(activeStove)
+        if activeStovePos then
+            updateUIStatus("Zeka: Eldeki Tabak Ocağa Koyuluyor (Cook Food)...")
+            if moveToPosition(activeStovePos, 0.6) then
+                local _, rPart, _ = getCharacterParts()
+                if rPart then
+                    firePrompt(activeStove, rPart, activeStovePos, false)
+                    task.wait(0.45)
+                    if not getHeldKitchenState() or (not activeStove.Parent) or (not activeStove.Enabled) then
+                        resetKitchenState()
+                    else
+                        KitchenData.CookAttempts = KitchenData.CookAttempts + 1
+                        if KitchenData.CookAttempts >= 3 then
+                            resetKitchenState()
+                        end
+                    end
+                end
+            end
+            return true
+        end
+    end
+
     -- Uzun süre aynı yarım adımda kaldıysa sıfırla
     if (KitchenData.HasBeef or KitchenData.HasPotato) and (os.clock() - KitchenData.LastStepTime > 15) then
         resetKitchenState()
     end
-
-    syncKitchenHeldState()
     
-    -- 1. Yemek piştiğinde üzerinde yeşil tik çıkar ve Take Food etkileşimi açılır -> Al ve Depola
+    -- 1. ELLER BOŞKEN: Ocakta yemek piştiğinde üzerinde yeşil tik çıkar ve Take Food etkileşimi açılır -> Al ve Depola
     local readyFood = getPrompt(CONFIG.KitchenReadyKeywords, CONFIG.KitchenBlacklist, false)
     local store = getPrompt(CONFIG.KitchenStoreKeywords, CONFIG.KitchenBlacklist, false)
     
@@ -738,7 +901,10 @@ local function checkAndKitchenFarm()
             updateUIStatus("Zeka: Pişen Yemek Alınıyor (Take Food)...")
             if moveToPosition(readyPos, 0.6) then
                 local _, rPart, _ = getCharacterParts()
-                if rPart then firePrompt(readyFood, rPart, readyPos, false) end
+                if rPart then
+                    firePrompt(readyFood, rPart, readyPos, false)
+                    KitchenData.HoldingState = "COOKED"
+                end
                 task.wait(0.3)
             end
             
@@ -749,7 +915,9 @@ local function checkAndKitchenFarm()
                 task.wait(0.3)
             end
 
-            resetKitchenState()
+            if not getHeldKitchenState() then
+                resetKitchenState()
+            end
             return true
         end
     end
@@ -764,7 +932,6 @@ local function checkAndKitchenFarm()
 
     local beef = getPrompt(CONFIG.KitchenBeefKeywords, CONFIG.KitchenBlacklist, false)
     local potato = getPrompt(CONFIG.KitchenPotatoKeywords, CONFIG.KitchenBlacklist, false)
-    local stovePos = getPromptPos(stove)
 
     -- Adım A: PickUp Beef (Henüz alınmadıysa)
     if not KitchenData.HasBeef then
@@ -782,17 +949,19 @@ local function checkAndKitchenFarm()
                     local beforeCount = LocalPlayer.Character and #LocalPlayer.Character:GetDescendants() or 0
                     firePrompt(beef, rPart, beefPos, false)
                     task.wait(0.3)
-                    syncKitchenHeldState()
+                    getHeldKitchenState()
                     local afterCount = LocalPlayer.Character and #LocalPlayer.Character:GetDescendants() or 0
 
                     if KitchenData.HasBeef or afterCount > beforeCount or (not beef.Parent) or (not beef.Enabled) then
                         KitchenData.HasBeef = true
+                        KitchenData.HoldingState = "UNCOOKED"
                         KitchenData.BeefAttempts = 0
                         KitchenData.LastStepTime = os.clock()
                     else
                         KitchenData.BeefAttempts = KitchenData.BeefAttempts + 1
                         if KitchenData.BeefAttempts >= 2 then
                             KitchenData.HasBeef = true
+                            KitchenData.HoldingState = "UNCOOKED"
                             KitchenData.BeefAttempts = 0
                             KitchenData.LastStepTime = os.clock()
                         end
@@ -819,18 +988,19 @@ local function checkAndKitchenFarm()
                     local beforeCount = LocalPlayer.Character and #LocalPlayer.Character:GetDescendants() or 0
                     firePrompt(potato, rPart, potatoPos, false)
                     task.wait(0.3)
-                    syncKitchenHeldState()
+                    getHeldKitchenState()
                     local afterCount = LocalPlayer.Character and #LocalPlayer.Character:GetDescendants() or 0
 
-                    -- Alındıysa veya zaten önceden alınmışsa (max 2 deneme) bir sonraki adıma geç, asla patateste takılma
                     if KitchenData.HasPotato or afterCount > beforeCount or (not potato.Parent) or (not potato.Enabled) then
                         KitchenData.HasPotato = true
+                        KitchenData.HoldingState = "UNCOOKED"
                         KitchenData.PotatoAttempts = 0
                         KitchenData.LastStepTime = os.clock()
                     else
                         KitchenData.PotatoAttempts = KitchenData.PotatoAttempts + 1
                         if KitchenData.PotatoAttempts >= 2 then
                             KitchenData.HasPotato = true
+                            KitchenData.HoldingState = "UNCOOKED"
                             KitchenData.PotatoAttempts = 0
                             KitchenData.LastStepTime = os.clock()
                         else
@@ -862,8 +1032,7 @@ local function checkAndKitchenFarm()
                     task.wait(0.45)
                     local afterCount = LocalPlayer.Character and #LocalPlayer.Character:GetDescendants() or 0
 
-                    -- Cook Food tetiklendiğinde ocak pişirmeye geçer (prompt kapanır) veya malzemeler elden çıkar
-                    if (not activeStove.Parent) or (not activeStove.Enabled) or afterCount < beforeCount then
+                    if not getHeldKitchenState() or (not activeStove.Parent) or (not activeStove.Enabled) or afterCount < beforeCount then
                         resetKitchenState()
                     else
                         KitchenData.CookAttempts = KitchenData.CookAttempts + 1
