@@ -595,551 +595,983 @@ local function checkAndCleanBodies()
 end
 
 -- ==========================================
--- GÖREV 3: OTO TABUT (Kati Coffin Room Kontrollü)
 -- ==========================================
-local function checkAndBurnCoffins()
-    if not genv.AutoGuardBurn then return false end
-    local _, myRoot, _ = getCharacterParts()
-    if not myRoot then return false end
-    
-    if not isInCoffinRoom(myRoot) then
-        updateUIStatus("Uyarı: Coffin Room'da olmalısınız!")
-        task.wait(1.5)
-        return false 
-    end
-    
-    if CoffinData.State == "PICKUP" then
-        local coffinPrompt = getPrompt(CONFIG.CoffinKeywords, CONFIG.CoffinBlacklist, false)
-        if coffinPrompt then
-            local targetPos = getPromptPos(coffinPrompt)
-            if targetPos then
-                updateUIStatus("1. Adım: Tabut Alınıyor")
-                if moveToPosition(targetPos, 0.8) then 
-                    local _, rPart, _ = getCharacterParts()
-                    if rPart then 
-                        firePrompt(coffinPrompt, rPart, targetPos, false)
-                        task.wait(0.8) 
-                        CoffinData.State = "WALK_TO_OVEN"
-                        return true
-                    end
-                end
-            end
-        else
-            updateUIStatus("Tabut: Bekleniyor/Aranıyor...")
-        end
-
-    elseif CoffinData.State == "WALK_TO_OVEN" then
-        updateUIStatus("2. Adım: Fırına Yürünüyor")
-        local ovenPos
-        local ovenP = getOvenPrompt()
-        if ovenP then ovenPos = getPromptPos(ovenP) end
-        
-        if not ovenPos then
-            for _, desc in ipairs(Workspace:GetDescendants()) do
-                if desc:IsA("ParticleEmitter") or desc:IsA("Fire") then
-                    local pN = string.lower(desc.Parent.Name)
-                    if string.find(pN, "burn") or string.find(pN, "oven") or string.find(pN, "fire") or string.find(pN, "part") then
-                        ovenPos = desc.Parent.Position
-                        break
-                    end
-                end
-            end
-        end
-        
-        if ovenPos then
-            if moveToPosition(ovenPos, 0.8) then
-                task.wait(0.3) 
-                CoffinData.State = "BURN"
-                return true
-            end
-        else
-            updateUIStatus("Tabut: Fırın Bulunamadı!")
-            task.wait(1)
-            CoffinData.State = "PICKUP"
-        end
-
-    elseif CoffinData.State == "BURN" then
-        updateUIStatus("3. Adım: Fırına Atılıyor")
-        local burnPrompt = getOvenPrompt()
-        if burnPrompt then
-            local targetPos = getPromptPos(burnPrompt)
-            if targetPos then
-                local _, rPart, _ = getCharacterParts()
-                if rPart then 
-                    firePrompt(burnPrompt, rPart, targetPos, false)
-                    task.wait(1.5) 
-                    CoffinData.State = "PICKUP"
-                    return true
-                end
-            end
-        else
-            CoffinData.State = "PICKUP"
-        end
-    end
-    
-    return false
-end
-
+-- GÖREV 3: AKILLI TABUT (AI v3 - KARARLI & TEK-LOCAL)
 -- ==========================================
--- GÖREV 4: GELİŞMİŞ AKILLI KITCHEN (AI v3 - ANTI-DESYNC)
--- ==========================================
-local Players = game:GetService("Players")
+local checkAndBurnCoffins
+do
+    local Players = game:GetService("Players")
+    local Workspace = game:GetService("Workspace")
 
-local KitchenAI = {
-    HasReadyFood = false,
-    HasBeef = false,
-    HasPotato = false,
+    local CoffinAI = {
+        -- Sadece gerçek Tool veya karaktere eklenen Model için güvenli öğrenme
+        LearnedCarry = nil, -- { kind = "tool"|"model", key = "..." }
 
-    -- Otomatik öğrenilen gerçek envanter isimleri (Tool / Attribute / Value)
-    UsesClientInventory = false,
-    LearnedNames = {
-        Beef = nil,
-        Potato = nil,
-        ReadyFood = nil,
-    },
+        CachedOvenPos = nil,
+        LastOvenScanTime = 0,
+        LastChar = nil,
+        LastPrompt = nil,
+        LastStateChange = 0,
+        LastStatusTime = 0,
+        CooldownUntil = 0,
+        ConsecutiveFails = 0,
+        BurnRetryCount = 0,
 
-    LastActionTime = 0,
-    LastChar = nil,
-    LastStatusTime = 0,
-    CooldownUntil = 0,
-    ConsecutiveFails = 0,
-    StoreFailCount = 0,
-    FlipOrder = false,
-
-    -- Ayarlar
-    StateTimeout = 25,      -- Sanal hafıza zaman aşımı (sn)
-    MaxRetries = 2,         -- Başarısız etkileşimde tekrar deneme
-    InteractDist = 1.6,     -- Sıkı etkileşim mesafesi (sunucu reddini önler)
-}
-
--- Eylem fiillerini ayıklayıp gerçek nesne adını eşleştiren kelime filtresi
-local IGNORE_WORDS = {
-    take = true, grab = true, get = true, pick = true, up = true,
-    put = true, place = true, use = true, cook = true, store = true,
-    collect = true, hold = true, interact = true,
-    al = true, koy = true, pisir = true, depola = true, topla = true,
-}
-
-local function normalizeText(str)
-    return string.lower(tostring(str or ""))
-end
-
-local function matchesKeywords(itemName, keywords, blacklist)
-    local lowerName = normalizeText(itemName)
-    if lowerName == "" then return false end
-
-    -- Kara liste kontrolü
-    if type(blacklist) == "table" then
-        for _, bad in ipairs(blacklist) do
-            local b = normalizeText(bad)
-            if b ~= "" and string.find(lowerName, b, 1, true) then
-                return false
-            end
-        end
-    end
-
-    if type(keywords) == "string" then
-        keywords = { keywords }
-    end
-    if type(keywords) ~= "table" then return false end
-
-    for _, rawKw in ipairs(keywords) do
-        local kw = normalizeText(rawKw)
-        if kw ~= "" then
-            -- 1. Doğrudan eşleşme
-            if string.find(lowerName, kw, 1, true) or string.find(kw, lowerName, 1, true) then
-                return true
-            end
-            -- 2. Fiil ayıklamalı çekirdek isim eşleşmesi (Örn: "Take Potato" -> "potato")
-            for word in string.gmatch(kw, "%a+") do
-                if #word >= 3 and not IGNORE_WORDS[word] then
-                    if string.find(lowerName, word, 1, true) then
-                        return true
-                    end
-                end
-            end
-        end
-    end
-
-    return false
-end
-
--- Oyuncunun gerçek envanterini (Backpack + Character Tool + Attribute + ValueBase) anlık fotoğrafla
-local function takeInventorySnapshot(char)
-    local snap = {
-        tools = {},
-        values = {},
+        -- Ayarlar (Orijinal zamanlama ve mesafelerle tam uyumlu)
+        StateTimeout = 20,
+        OvenScanCooldown = 3.0,
+        MaxRetries = 2,
+        SamePromptSkipDist = 2.0, -- Yalnızca AYNI prompt için yürümeyi atla
     }
 
-    local lp = Players.LocalPlayer
-    if not lp then return snap end
-
-    local function scanContainer(container)
-        if not container then return end
-        for _, child in ipairs(container:GetChildren()) do
-            if child:IsA("Tool") then
-                snap.tools[child.Name] = (snap.tools[child.Name] or 0) + 1
-            elseif child:IsA("IntValue") or child:IsA("NumberValue") then
-                snap.values["val:" .. child.Name] = child.Value
-            elseif child:IsA("BoolValue") then
-                snap.values["bool:" .. child.Name] = child.Value
-            elseif child:IsA("StringValue") then
-                snap.values["str:" .. child.Name] = child.Value
+    local function setCoffinState(newState)
+        if CoffinData.State ~= newState then
+            CoffinData.State = newState
+            CoffinAI.LastStateChange = os.clock()
+            CoffinAI.LastPrompt = nil
+            if newState == "PICKUP" then
+                CoffinAI.BurnRetryCount = 0
             end
         end
     end
 
-    scanContainer(lp:FindFirstChildOfClass("Backpack"))
-    scanContainer(char)
-
-    -- Attribute taraması (bazı oyunlar malzemeyi Attribute olarak tutar)
-    local function scanAttributes(inst, prefix)
-        if not inst then return end
-        local ok, attrs = pcall(function() return inst:GetAttributes() end)
-        if ok and type(attrs) == "table" then
-            for k, v in pairs(attrs) do
-                if type(v) == "number" or type(v) == "boolean" or type(v) == "string" then
-                    snap.values[prefix .. k] = v
-                end
-            end
+    local function setCoffinStatus(msg, force)
+        local now = os.clock()
+        if force or (now - CoffinAI.LastStatusTime >= 0.4) then
+            CoffinAI.LastStatusTime = now
+            updateUIStatus(msg)
         end
     end
 
-    scanAttributes(lp, "pattr:")
-    scanAttributes(char, "cattr:")
-
-    return snap
-end
-
--- İki fotoğraf arasında yeni eşya/değer artışı oldu mu kontrol et ve ismini öğren
-local function detectInventoryGain(beforeSnap, afterSnap, itemKey)
-    -- 1. Yeni Tool geldi mi?
-    for name, count in pairs(afterSnap.tools) do
-        if count > (beforeSnap.tools[name] or 0) then
-            KitchenAI.UsesClientInventory = true
-            if itemKey and KitchenAI.LearnedNames[itemKey] == nil then
-                KitchenAI.LearnedNames[itemKey] = { kind = "tool", key = name }
-            end
-            return true
-        end
-    end
-
-    -- 2. Sayısal/Mantıksal değer arttı mı veya true oldu mu?
-    for key, val in pairs(afterSnap.values) do
-        local oldVal = beforeSnap.values[key]
-        local gained = false
-        if type(val) == "number" and val > (type(oldVal) == "number" and oldVal or 0) then
-            gained = true
-        elseif type(val) == "boolean" and val == true and oldVal ~= true then
-            gained = true
-        elseif type(val) == "string" and val ~= "" and val ~= oldVal then
-            gained = true
+    -- Yalnızca kesin çalışan 2. dönüş değerini (root) esas al; char/hum'ı root'tan güvenle türet
+    local function getAliveRoot()
+        if not genv.AutoGuardBurn then return nil, nil end
+        local _, root, _ = getCharacterParts()
+        if not root or typeof(root) ~= "Instance" or not root.Parent then
+            return nil, nil
         end
 
-        if gained then
-            KitchenAI.UsesClientInventory = true
-            if itemKey and KitchenAI.LearnedNames[itemKey] == nil then
-                KitchenAI.LearnedNames[itemKey] = { kind = "value", key = key }
-            end
-            return true
-        end
-    end
-
-    return false
-end
-
--- Belirli bir eşya gerçek envanterde şu an mevcut mu?
-local function hasRealItem(snap, itemKey, keywords)
-    local learned = KitchenAI.LearnedNames[itemKey]
-    if learned then
-        if learned.kind == "tool" then
-            return (snap.tools[learned.key] or 0) > 0
-        elseif learned.kind == "value" then
-            local v = snap.values[learned.key]
-            if type(v) == "number" then return v > 0 end
-            if type(v) == "boolean" then return v == true end
-            if type(v) == "string" then return v ~= "" end
-            return false
-        end
-    end
-
-    -- Henüz öğrenilmediyse anahtar kelimelerle Backpack/Character Tool kontrolü yap
-    for toolName, count in pairs(snap.tools) do
-        if count > 0 and matchesKeywords(toolName, keywords, CONFIG.KitchenBlacklist) then
-            KitchenAI.UsesClientInventory = true
-            KitchenAI.LearnedNames[itemKey] = { kind = "tool", key = toolName }
-            return true
-        end
-    end
-
-    return false
-end
-
--- Hafızayı sıfırla (Ölüm, zaman aşımı veya tam temizlik)
-local function resetKitchenState()
-    KitchenAI.HasReadyFood = false
-    KitchenAI.HasBeef = false
-    KitchenAI.HasPotato = false
-    KitchenAI.LastActionTime = 0
-    KitchenAI.StoreFailCount = 0
-end
-
--- Gerçek envanterle bot hafızasını senkronize et
-local function syncWithRealInventory(char)
-    local snap = takeInventorySnapshot(char)
-
-    local realReady = hasRealItem(snap, "ReadyFood", CONFIG.KitchenReadyKeywords)
-    local realBeef = hasRealItem(snap, "Beef", CONFIG.KitchenBeefKeywords)
-    local realPotato = hasRealItem(snap, "Potato", CONFIG.KitchenPotatoKeywords)
-
-    if KitchenAI.UsesClientInventory then
-        -- Gerçek envanter aktifse tek doğruluk kaynağı oyunun kendisidir
-        if KitchenAI.LearnedNames.ReadyFood ~= nil or realReady then
-            KitchenAI.HasReadyFood = realReady
-        end
-        if KitchenAI.LearnedNames.Beef ~= nil or realBeef then
-            KitchenAI.HasBeef = realBeef
-        end
-        if KitchenAI.LearnedNames.Potato ~= nil or realPotato then
-            KitchenAI.HasPotato = realPotato
-        end
-    end
-
-    return snap
-end
-
--- Karakterin hayatta ve geçerli olduğunu doğrula
-local function getAliveRoot()
-    if not genv.AutoKitchen then return nil, nil end
-    local char, root, hum = getCharacterParts()
-    if not char or not root or not root.Parent then return nil, nil end
-    if hum and typeof(hum) == "Instance" and hum:IsA("Humanoid") and hum.Health <= 0 then
-        resetKitchenState()
-        return nil, nil
-    end
-
-    if KitchenAI.LastChar ~= char then
-        KitchenAI.LastChar = char
-        resetKitchenState()
-    end
-
-    if not KitchenAI.UsesClientInventory and KitchenAI.LastActionTime > 0 then
-        if (os.clock() - KitchenAI.LastActionTime) > KitchenAI.StateTimeout then
-            resetKitchenState()
-        end
-    end
-
-    return char, root
-end
-
--- Prompt hâlâ oyunda, aktif ve kendi karakterimizin içinde değil mi kontrol et
-local function isPromptValid(prompt, char)
-    if not prompt then return false end
-    if typeof(prompt) == "Instance" then
-        if not prompt.Parent then return false end
-        if char and prompt:IsDescendantOf(char) then return false end
-        if prompt:IsA("ProximityPrompt") and not prompt.Enabled then return false end
-    end
-    return true
-end
-
--- Durum yazısını spam yapmadan güncelle
-local function setKitchenStatus(msg, force)
-    local now = os.clock()
-    if force or (now - KitchenAI.LastStatusTime >= 0.35) then
-        KitchenAI.LastStatusTime = now
-        updateUIStatus(msg)
-    end
-end
-
--- Hareket sonrası karakterin kayma ivmesinin durmasını bekle (sunucu menzil reddini önler)
-local function waitUntilSettled(root, maxSettle)
-    local elapsed = 0
-    while elapsed < (maxSettle or 0.2) do
-        if not genv.AutoKitchen or not root or not root.Parent then return end
-        local vel = root.AssemblyLinearVelocity
-        local horizontalSpeed = Vector3.new(vel.X, 0, vel.Z).Magnitude
-        if horizontalSpeed < 2.5 then
-            return
-        end
-        task.wait(0.04)
-        elapsed = elapsed + 0.04
-    end
-end
-
--- Akıllı etkileşim: İvme kontrolü, HoldDuration uyumu, gerçek envanter doğrulaması
-local function smartInteract(prompt, statusMsg, opts)
-    opts = opts or {}
-    local expectDisappear = opts.expectDisappear == true
-    local expectGainKey = opts.expectGainKey -- "Beef", "Potato", "ReadyFood" veya nil
-    local baseWait = opts.baseWait or 0.4
-
-    -- Prompt'un kendi HoldDuration değerini hesaba kat
-    local holdDuration = 0
-    if typeof(prompt) == "Instance" and prompt:IsA("ProximityPrompt") then
-        holdDuration = prompt.HoldDuration or 0
-    end
-    local maxWait = math.max(baseWait, holdDuration + 0.35)
-
-    for attempt = 1, KitchenAI.MaxRetries do
-        local char, root = getAliveRoot()
-        if not char or not root then return false end
-        if not isPromptValid(prompt, char) then return false end
-
-        local targetPos = getPromptPos(prompt)
-        if not targetPos then return false end
-
-        setKitchenStatus(statusMsg, attempt == 1)
-
-        local dist = (root.Position - targetPos).Magnitude
-        local arrived = true
-        if dist > KitchenAI.InteractDist then
-            arrived = moveToPosition(targetPos, 0.5)
+        local char = root.Parent
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum and hum.Health <= 0 then
+            setCoffinState("PICKUP")
+            CoffinAI.CachedOvenPos = nil
+            return nil, nil
         end
 
-        if arrived then
-            local freshChar, freshRoot = getAliveRoot()
-            local freshPos = getPromptPos(prompt)
-            if not freshChar or not freshRoot or not freshPos or not isPromptValid(prompt, freshChar) then
+        if CoffinAI.LastChar ~= char then
+            CoffinAI.LastChar = char
+            setCoffinState("PICKUP")
+            CoffinAI.BurnRetryCount = 0
+            CoffinAI.ConsecutiveFails = 0
+            CoffinAI.LastPrompt = nil
+        end
+
+        if not CoffinData.State then
+            setCoffinState("PICKUP")
+        end
+
+        return char, root
+    end
+
+    local function isPromptValid(prompt, char)
+        if not prompt then return false end
+        if typeof(prompt) == "Instance" then
+            if not prompt.Parent then return false end
+            if char and typeof(char) == "Instance" and prompt:IsDescendantOf(char) then
                 return false
             end
+            if prompt:IsA("ProximityPrompt") and not prompt.Enabled then
+                return false
+            end
+        end
+        return true
+    end
 
-            -- Kayma ivmesi dursun, sunucu konumu net görsün
-            waitUntilSettled(freshRoot, 0.18)
+    -- Sadece gerçek Tool ve karaktere eklenen Model nesnelerini tara (sıfır yanlış pozitif)
+    local function takeCarrySnapshot(char)
+        local snap = { tools = {}, models = {} }
+        local lp = Players.LocalPlayer
 
-            local beforeSnap = expectGainKey and takeInventorySnapshot(freshChar) or nil
+        if lp then
+            local bp = lp:FindFirstChildOfClass("Backpack")
+            if bp then
+                for _, child in ipairs(bp:GetChildren()) do
+                    if child:IsA("Tool") then
+                        snap.tools[child.Name] = (snap.tools[child.Name] or 0) + 1
+                    end
+                end
+            end
+        end
 
-            firePrompt(prompt, freshRoot, freshPos, false)
+        if char and typeof(char) == "Instance" then
+            for _, child in ipairs(char:GetChildren()) do
+                if child:IsA("Tool") then
+                    snap.tools[child.Name] = (snap.tools[child.Name] or 0) + 1
+                elseif child:IsA("Model") then
+                    snap.models[child.Name] = (snap.models[child.Name] or 0) + 1
+                end
+            end
+        end
 
-            -- Dinamik doğrulama döngüsü
-            local waited = 0
-            local step = 0.05
-            local confirmed = false
+        return snap
+    end
 
-            while waited < maxWait do
-                if not genv.AutoKitchen then return false end
+    local function detectCarryGain(beforeSnap, afterSnap)
+        for name, count in pairs(afterSnap.tools) do
+            if count > (beforeSnap.tools[name] or 0) then
+                CoffinAI.LearnedCarry = CoffinAI.LearnedCarry or { kind = "tool", key = name }
+                return true
+            end
+        end
+        for name, count in pairs(afterSnap.models) do
+            if count > (beforeSnap.models[name] or 0) then
+                CoffinAI.LearnedCarry = CoffinAI.LearnedCarry or { kind = "model", key = name }
+                return true
+            end
+        end
+        return false
+    end
 
-                -- Doğrulama 1: Prompt kapandı veya yok oldu (Ocak / Hazır Yemek)
-                if expectDisappear and not isPromptValid(prompt, freshChar) then
-                    confirmed = true
-                    break
+    local function detectCarryLoss(beforeSnap, afterSnap)
+        local learned = CoffinAI.LearnedCarry
+        if learned then
+            if learned.kind == "tool" then
+                return (afterSnap.tools[learned.key] or 0) < (beforeSnap.tools[learned.key] or 0)
+            elseif learned.kind == "model" then
+                return (afterSnap.models[learned.key] or 0) < (beforeSnap.models[learned.key] or 0)
+            end
+        end
+
+        for name, count in pairs(beforeSnap.tools) do
+            if (afterSnap.tools[name] or 0) < count then return true end
+        end
+        for name, count in pairs(beforeSnap.models) do
+            if (afterSnap.models[name] or 0) < count then return true end
+        end
+        return false
+    end
+
+    -- Öğrenilmiş bir taşıma nesnesi varsa elimizde mi kontrol et (yoksa nil döner)
+    local function isCarryingLearned(char)
+        local learned = CoffinAI.LearnedCarry
+        if not learned then return nil end
+
+        local snap = takeCarrySnapshot(char)
+        if learned.kind == "tool" then
+            return (snap.tools[learned.key] or 0) > 0
+        elseif learned.kind == "model" then
+            return (snap.models[learned.key] or 0) > 0
+        end
+        return nil
+    end
+
+    -- Akıllı etkileşim: Farklı hedefe daima yürü, HoldDuration uyumlu, erken çıkışlı
+    local function smartCoffinInteract(prompt, statusMsg, mode)
+        local holdDuration = 0
+        if typeof(prompt) == "Instance" and prompt:IsA("ProximityPrompt") then
+            holdDuration = prompt.HoldDuration or 0
+        end
+
+        local baseWait = (mode == "BURN") and 1.2 or 0.75
+        local waitLimit = math.max(baseWait, holdDuration + 0.35)
+
+        for attempt = 1, CoffinAI.MaxRetries do
+            local char, root = getAliveRoot()
+            if not char or not root or not isInCoffinRoom(root) then return false end
+            if not isPromptValid(prompt, char) then return false end
+
+            local targetPos = getPromptPos(prompt)
+            if not targetPos then return false end
+
+            setCoffinStatus(statusMsg, attempt == 1)
+
+            -- Farklı prompta geçerken mesafe kısayolu yapma, her zaman yürü
+            local dist = (root.Position - targetPos).Magnitude
+            local mustMove = (CoffinAI.LastPrompt ~= prompt) or (dist > CoffinAI.SamePromptSkipDist)
+            local arrived = true
+            if mustMove then
+                arrived = moveToPosition(targetPos, 0.8)
+            end
+
+            if arrived then
+                CoffinAI.LastPrompt = prompt
+                local freshChar, freshRoot = getAliveRoot()
+                local freshPos = getPromptPos(prompt)
+                if not freshChar or not freshRoot or not freshPos then return false end
+                if not isInCoffinRoom(freshRoot) or not isPromptValid(prompt, freshChar) then
+                    return false
                 end
 
-                -- Doğrulama 2: Envanterde gerçek eşya/değer artışı yakalandı (Et / Patates / Hazır Yemek)
-                if expectGainKey and beforeSnap then
-                    local currentSnap = takeInventorySnapshot(freshChar)
-                    if detectInventoryGain(beforeSnap, currentSnap, expectGainKey) then
+                local beforeSnap = takeCarrySnapshot(freshChar)
+                local hadOvenBefore = (mode == "PICKUP") and isPromptValid(getOvenPrompt(), freshChar) or false
+
+                firePrompt(prompt, freshRoot, freshPos, false)
+
+                local waited = 0
+                local step = 0.05
+                local confirmed = false
+
+                while waited < waitLimit do
+                    if not genv.AutoGuardBurn then return false end
+
+                    -- 1. Prompt kapandı veya kayboldu
+                    if not isPromptValid(prompt, freshChar) then
                         confirmed = true
                         break
                     end
+
+                    -- 2. Karakterde gerçek Tool/Model değişimi yakalandı
+                    local afterSnap = takeCarrySnapshot(freshChar)
+                    if mode == "PICKUP" and detectCarryGain(beforeSnap, afterSnap) then
+                        confirmed = true
+                        break
+                    elseif mode == "BURN" and detectCarryLoss(beforeSnap, afterSnap) then
+                        confirmed = true
+                        break
+                    end
+
+                    -- 3. Pickup sonrası fırın promptu yeni aktifleştiyse tabut alınmıştır
+                    if mode == "PICKUP" and not hadOvenBefore and waited >= 0.15 then
+                        local liveOven = getOvenPrompt()
+                        if isPromptValid(liveOven, freshChar) and liveOven ~= prompt then
+                            confirmed = true
+                            break
+                        end
+                    end
+
+                    task.wait(step)
+                    waited = waited + step
                 end
 
-                task.wait(step)
-                waited = waited + step
+                if confirmed then
+                    CoffinAI.ConsecutiveFails = 0
+                    return true
+                end
+
+                -- Öğrenilmiş bir nesne varsa kesin doğrula; yoksa (sunucu taraflı taşıma) akıcı devam et
+                local carryingNow = isCarryingLearned(freshChar)
+                if carryingNow ~= nil then
+                    if (mode == "PICKUP" and carryingNow == true) or (mode == "BURN" and carryingNow == false) then
+                        CoffinAI.ConsecutiveFails = 0
+                        return true
+                    end
+                else
+                    CoffinAI.ConsecutiveFails = 0
+                    return true
+                end
             end
 
-            -- Son karar mekanizması
-            if confirmed then
-                KitchenAI.ConsecutiveFails = 0
-                KitchenAI.LastActionTime = os.clock()
+            task.wait(0.12)
+        end
+
+        CoffinAI.ConsecutiveFails = CoffinAI.ConsecutiveFails + 1
+        if CoffinAI.ConsecutiveFails >= 3 then
+            CoffinAI.CooldownUntil = os.clock() + 1.2
+            CoffinAI.ConsecutiveFails = 0
+        end
+        return false
+    end
+
+    -- Önbellekli, çökme korumalı ve oda doğrulamalı fırın bulucu
+    local function resolveOvenPosition(char, myRoot)
+        local ovenP = getOvenPrompt()
+        if isPromptValid(ovenP, char) then
+            local pos = getPromptPos(ovenP)
+            if pos then
+                CoffinAI.CachedOvenPos = pos
+                return pos
+            end
+        end
+
+        if CoffinAI.CachedOvenPos and (myRoot.Position - CoffinAI.CachedOvenPos).Magnitude <= 140 then
+            return CoffinAI.CachedOvenPos
+        end
+
+        local now = os.clock()
+        if (now - CoffinAI.LastOvenScanTime) < CoffinAI.OvenScanCooldown then
+            return nil
+        end
+        CoffinAI.LastOvenScanTime = now
+
+        local bestPos = nil
+        local bestScore = math.huge
+
+        for _, desc in ipairs(Workspace:GetDescendants()) do
+            if desc:IsA("ParticleEmitter") or desc:IsA("Fire") then
+                local parent = desc.Parent
+                if parent then
+                    local pos = nil
+                    local refPart = nil
+
+                    if parent:IsA("BasePart") then
+                        pos = parent.Position
+                        refPart = parent
+                    elseif parent:IsA("Attachment") then
+                        pos = parent.WorldPosition
+                        if parent.Parent and parent.Parent:IsA("BasePart") then
+                            refPart = parent.Parent
+                        end
+                    end
+
+                    if pos and refPart then
+                        local dist = (myRoot.Position - pos).Magnitude
+                        if dist <= 120 then
+                            local pName = string.lower(refPart.Name)
+                            local isNamedOven = string.find(pName, "oven", 1, true)
+                                or string.find(pName, "burn", 1, true)
+                                or string.find(pName, "furnace", 1, true)
+                                or string.find(pName, "cremat", 1, true)
+                                or string.find(pName, "fire", 1, true)
+
+                            local inRoom = false
+                            local okRoom, resRoom = pcall(isInCoffinRoom, refPart)
+                            if okRoom and resRoom then
+                                inRoom = true
+                            end
+
+                            if isNamedOven or (inRoom and string.find(pName, "part", 1, true)) then
+                                local score = dist + (inRoom and 0 or 500) + (isNamedOven and 0 or 100)
+                                if score < bestScore then
+                                    bestScore = score
+                                    bestPos = pos
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        if bestPos then
+            CoffinAI.CachedOvenPos = bestPos
+        end
+        return bestPos
+    end
+
+    checkAndBurnCoffins = function()
+        if not genv.AutoGuardBurn then return false end
+
+        if os.clock() < CoffinAI.CooldownUntil then
+            setCoffinStatus("Tabut Zeka: Kısa toparlanma bekleniyor...")
+            return false
+        end
+
+        local char, myRoot = getAliveRoot()
+        if not char or not myRoot then return false end
+
+        -- Kati Coffin Room Kontrolü (Ana döngüyü kilitlemeden)
+        if not isInCoffinRoom(myRoot) then
+            if not genv.AutoKitchen then
+                setCoffinStatus("Uyarı: Coffin Room'da olmalısınız!")
+            end
+            return false
+        end
+
+        -- Zaman aşımı koruması
+        if CoffinData.State ~= "PICKUP" and CoffinAI.LastStateChange > 0 then
+            if (os.clock() - CoffinAI.LastStateChange) > CoffinAI.StateTimeout then
+                setCoffinState("PICKUP")
+            end
+        end
+
+        -- Öğrenilmiş taşıma nesnesi varsa durumu anında gerçekle eşitle
+        local carrying = isCarryingLearned(char)
+        if carrying == true and CoffinData.State == "PICKUP" then
+            setCoffinState("WALK_TO_OVEN")
+        elseif carrying == false and CoffinData.State ~= "PICKUP" then
+            setCoffinState("PICKUP")
+        end
+
+        -- ==========================================
+        -- 1. ADIM: TABUT AL
+        -- ==========================================
+        if CoffinData.State == "PICKUP" then
+            local coffinPrompt = getPrompt(CONFIG.CoffinKeywords, CONFIG.CoffinBlacklist, false)
+            if isPromptValid(coffinPrompt, char) then
+                if smartCoffinInteract(coffinPrompt, "Tabut Zeka: 1. Adım - Tabut Alınıyor...", "PICKUP") then
+                    setCoffinState("WALK_TO_OVEN")
+                    return true
+                end
+                return false
+            else
+                setCoffinStatus("Tabut Zeka: Yeni tabut bekleniyor/aranıyor...")
+                return false
+            end
+        end
+
+        -- ==========================================
+        -- 2. ADIM: FIRINA YÜRÜ
+        -- ==========================================
+        if CoffinData.State == "WALK_TO_OVEN" then
+            local ovenPos = resolveOvenPosition(char, myRoot)
+            if not ovenPos then
+                setCoffinStatus("Tabut Zeka: Fırın konumu aranıyor...")
+                if carrying == false then
+                    setCoffinState("PICKUP")
+                end
+                return false
+            end
+
+            local distToOven = (myRoot.Position - ovenPos).Magnitude
+            local arrived = true
+            if distToOven > 3.0 then
+                setCoffinStatus("Tabut Zeka: 2. Adım - Fırına Yürünüyor...", true)
+                arrived = moveToPosition(ovenPos, 0.8)
+            end
+
+            if arrived then
+                setCoffinState("BURN")
+                -- Beklemeden doğrudan 3. Adıma (BURN) kesintisiz ak
+            else
+                return false
+            end
+        end
+
+        -- ==========================================
+        -- 3. ADIM: FIRINA AT VE YAK
+        -- ==========================================
+        if CoffinData.State == "BURN" then
+            local freshChar, freshRoot = getAliveRoot()
+            if not freshChar or not freshRoot or not isInCoffinRoom(freshRoot) then
+                return false
+            end
+
+            local burnPrompt = getOvenPrompt()
+            if not isPromptValid(burnPrompt, freshChar) then
+                local waited = 0
+                while waited < 0.5 do
+                    if not genv.AutoGuardBurn then return false end
+                    burnPrompt = getOvenPrompt()
+                    if isPromptValid(burnPrompt, freshChar) then break end
+                    task.wait(0.05)
+                    waited = waited + 0.05
+                end
+            end
+
+            if isPromptValid(burnPrompt, freshChar) then
+                local pPos = getPromptPos(burnPrompt)
+                if pPos then
+                    CoffinAI.CachedOvenPos = pPos
+                end
+
+                if smartCoffinInteract(burnPrompt, "Tabut Zeka: 3. Adım - Fırına Atılıyor...", "BURN") then
+                    setCoffinState("PICKUP")
+                    return true
+                end
+            end
+
+            CoffinAI.BurnRetryCount = CoffinAI.BurnRetryCount + 1
+            local stillCarrying = isCarryingLearned(freshChar)
+
+            if stillCarrying == false or CoffinAI.BurnRetryCount >= 2 then
+                if CoffinAI.BurnRetryCount >= 2 then
+                    CoffinAI.CachedOvenPos = nil
+                end
+                setCoffinState("PICKUP")
+            else
+                setCoffinState("WALK_TO_OVEN")
+            end
+
+            return false
+        end
+
+        return false
+    end
+end
+
+-- ==========================================
+-- GÖREV 4: AKILLI KITCHEN (AI v4 - KARARLI & ANTI-LOOP)
+-- ==========================================
+local checkAndKitchenFarm
+do
+    local Players = game:GetService("Players")
+
+    local KitchenAI = {
+        HasReadyFood = false,
+        HasBeef = false,
+        HasPotato = false,
+
+        -- Sadece gerçek Roblox Tool nesneleri için güvenli öğrenme (Attribute/Value taraması YOK)
+        LearnedTools = {
+            Beef = nil,
+            Potato = nil,
+            ReadyFood = nil,
+        },
+
+        LastActionTime = 0,
+        LastChar = nil,
+        LastPrompt = nil,
+        LastStatusTime = 0,
+        CooldownUntil = 0,
+        ConsecutiveFails = 0,
+        StoreFailCount = 0,
+        FlipOrder = false,
+
+        -- Ayarlar (Çalışan v2 ve orijinal zamanlamalarla tam uyumlu)
+        StateTimeout = 20,
+        MaxRetries = 2,
+        SamePromptSkipDist = 1.8, -- Yalnızca AYNI prompt için tekrar yürümeyi atla
+    }
+
+    local IGNORE_WORDS = {
+        take = true, grab = true, get = true, pick = true, up = true,
+        put = true, place = true, use = true, cook = true, store = true,
+        collect = true, hold = true, interact = true,
+        al = true, koy = true, pisir = true, depola = true, topla = true,
+    }
+
+    local function resetKitchenState()
+        KitchenAI.HasReadyFood = false
+        KitchenAI.HasBeef = false
+        KitchenAI.HasPotato = false
+        KitchenAI.LastActionTime = 0
+        KitchenAI.StoreFailCount = 0
+        KitchenAI.LastPrompt = nil
+    end
+
+    -- Yalnızca kesin olarak çalışan 2. dönüş değerini (root) esas al; char/hum'ı root'tan güvenle türet
+    local function getAliveRoot()
+        if not genv.AutoKitchen then return nil, nil end
+        local _, root, _ = getCharacterParts()
+        if not root or typeof(root) ~= "Instance" or not root.Parent then
+            return nil, nil
+        end
+
+        local char = root.Parent
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum and hum.Health <= 0 then
+            resetKitchenState()
+            return nil, nil
+        end
+
+        if KitchenAI.LastChar ~= char then
+            KitchenAI.LastChar = char
+            resetKitchenState()
+        end
+
+        if KitchenAI.LastActionTime > 0 and (os.clock() - KitchenAI.LastActionTime) > KitchenAI.StateTimeout then
+            resetKitchenState()
+        end
+
+        return char, root
+    end
+
+    local function isPromptValid(prompt, char)
+        if not prompt then return false end
+        if typeof(prompt) == "Instance" then
+            if not prompt.Parent then return false end
+            if char and typeof(char) == "Instance" and prompt:IsDescendantOf(char) then
+                return false
+            end
+            if prompt:IsA("ProximityPrompt") and not prompt.Enabled then
+                return false
+            end
+        end
+        return true
+    end
+
+    local function setKitchenStatus(msg, force)
+        local now = os.clock()
+        if force or (now - KitchenAI.LastStatusTime >= 0.4) then
+            KitchenAI.LastStatusTime = now
+            updateUIStatus(msg)
+        end
+    end
+
+    local function matchesKeywords(toolName, keywords, blacklist)
+        local lowerName = string.lower(tostring(toolName or ""))
+        if lowerName == "" then return false end
+
+        if type(blacklist) == "table" then
+            for _, bad in ipairs(blacklist) do
+                local b = string.lower(tostring(bad or ""))
+                if b ~= "" and string.find(lowerName, b, 1, true) then
+                    return false
+                end
+            end
+        end
+
+        if type(keywords) == "string" then
+            keywords = { keywords }
+        end
+        if type(keywords) ~= "table" then return false end
+
+        for _, rawKw in ipairs(keywords) do
+            local kw = string.lower(tostring(rawKw or ""))
+            if kw ~= "" then
+                if string.find(lowerName, kw, 1, true) or string.find(kw, lowerName, 1, true) then
+                    return true
+                end
+                for word in string.gmatch(kw, "%a+") do
+                    if #word >= 3 and not IGNORE_WORDS[word] and string.find(lowerName, word, 1, true) then
+                        return true
+                    end
+                end
+            end
+        end
+        return false
+    end
+
+    -- Sadece gerçek Tool nesnelerini tara (sıfır yanlış pozitif)
+    local function getOwnedTools(char)
+        local tools = {}
+        local lp = Players.LocalPlayer
+
+        local function scan(container)
+            if not container then return end
+            for _, child in ipairs(container:GetChildren()) do
+                if child:IsA("Tool") then
+                    tools[child.Name] = (tools[child.Name] or 0) + 1
+                end
+            end
+        end
+
+        if lp then
+            scan(lp:FindFirstChildOfClass("Backpack"))
+        end
+        if char and typeof(char) == "Instance" then
+            scan(char)
+        end
+        return tools
+    end
+
+    local function hasToolForKey(tools, itemKey, keywords)
+        local learned = KitchenAI.LearnedTools[itemKey]
+        if learned then
+            return (tools[learned] or 0) > 0
+        end
+
+        for toolName, count in pairs(tools) do
+            if count > 0 and matchesKeywords(toolName, keywords, CONFIG.KitchenBlacklist) then
+                KitchenAI.LearnedTools[itemKey] = toolName
                 return true
             end
+        end
+        return false
+    end
 
-            -- Eğer oyun istemci envanteri kullanıyorsa ve eşya envantere DÜŞMEDİYSE başarısız say ve tekrar dene!
-            if expectGainKey and KitchenAI.UsesClientInventory then
-                local checkSnap = takeInventorySnapshot(freshChar)
-                local kw = (expectGainKey == "Beef" and CONFIG.KitchenBeefKeywords)
-                    or (expectGainKey == "Potato" and CONFIG.KitchenPotatoKeywords)
-                    or CONFIG.KitchenReadyKeywords
-                if hasRealItem(checkSnap, expectGainKey, kw) then
+    -- Elde gerçek Tool varsa hafızayı anında eşitle (elindeki patatesi bir daha almayı önler)
+    local function syncToolInventory(char)
+        local tools = getOwnedTools(char)
+
+        local hasReady = hasToolForKey(tools, "ReadyFood", CONFIG.KitchenReadyKeywords)
+        local hasBeef = hasToolForKey(tools, "Beef", CONFIG.KitchenBeefKeywords)
+        local hasPotato = hasToolForKey(tools, "Potato", CONFIG.KitchenPotatoKeywords)
+
+        if KitchenAI.LearnedTools.ReadyFood then
+            KitchenAI.HasReadyFood = hasReady
+        elseif hasReady then
+            KitchenAI.HasReadyFood = true
+        end
+
+        if KitchenAI.LearnedTools.Beef then
+            KitchenAI.HasBeef = hasBeef
+        elseif hasBeef then
+            KitchenAI.HasBeef = true
+        end
+
+        if KitchenAI.LearnedTools.Potato then
+            KitchenAI.HasPotato = hasPotato
+        elseif hasPotato then
+            KitchenAI.HasPotato = true
+        end
+
+        return tools
+    end
+
+    -- Akıllı etkileşim: Farklı hedefe DAİMA yürü (patatesten ete atlamayı keser)
+    local function smartInteract(prompt, statusMsg, expectDisappear, maxWait, toolKey)
+        local holdDuration = 0
+        if typeof(prompt) == "Instance" and prompt:IsA("ProximityPrompt") then
+            holdDuration = prompt.HoldDuration or 0
+        end
+        local waitLimit = math.max(maxWait or 0.35, holdDuration + 0.3)
+
+        for attempt = 1, KitchenAI.MaxRetries do
+            local char, root = getAliveRoot()
+            if not char or not root then return false end
+            if not isPromptValid(prompt, char) then return false end
+
+            local targetPos = getPromptPos(prompt)
+            if not targetPos then return false end
+
+            setKitchenStatus(statusMsg, attempt == 1)
+
+            -- KRİTİK DÜZELTME: Farklı bir prompta gidiyorsak mesafe ne olursa olsun moveToPosition(pos, 0.6) çalıştır!
+            local dist = (root.Position - targetPos).Magnitude
+            local mustMove = (KitchenAI.LastPrompt ~= prompt) or (dist > KitchenAI.SamePromptSkipDist)
+            local arrived = true
+            if mustMove then
+                arrived = moveToPosition(targetPos, 0.6)
+            end
+
+            if arrived then
+                KitchenAI.LastPrompt = prompt
+                local freshChar, freshRoot = getAliveRoot()
+                local freshPos = getPromptPos(prompt)
+                if not freshChar or not freshRoot or not freshPos or not isPromptValid(prompt, freshChar) then
+                    return false
+                end
+
+                local beforeTools = toolKey and getOwnedTools(freshChar) or nil
+
+                firePrompt(prompt, freshRoot, freshPos, false)
+
+                local waited = 0
+                local step = 0.05
+                local confirmed = false
+
+                while waited < waitLimit do
+                    if not genv.AutoKitchen then return false end
+
+                    if expectDisappear and not isPromptValid(prompt, freshChar) then
+                        confirmed = true
+                        break
+                    end
+
+                    -- Yeni Tool düştüyse anında öğren ve beklemeden devam et
+                    if toolKey and beforeTools then
+                        local nowTools = getOwnedTools(freshChar)
+                        for tName, tCount in pairs(nowTools) do
+                            if tCount > (beforeTools[tName] or 0) then
+                                if not KitchenAI.LearnedTools[toolKey] then
+                                    KitchenAI.LearnedTools[toolKey] = tName
+                                end
+                                confirmed = true
+                                break
+                            end
+                        end
+                        if confirmed then break end
+                    end
+
+                    task.wait(step)
+                    waited = waited + step
+                end
+
+                if confirmed then
                     KitchenAI.ConsecutiveFails = 0
                     KitchenAI.LastActionTime = os.clock()
                     return true
                 end
-                -- Gerçekten alınamadı, sonraki denemeye geç
-            elseif not expectDisappear then
-                -- Sunucu taraflı gizli envanter kullanan oyunlar için güvenli geçiş
-                KitchenAI.ConsecutiveFails = 0
-                KitchenAI.LastActionTime = os.clock()
-                return true
+
+                -- Bu eşyanın kesinlikle Tool verdiğini öğrendiysek ama envantere düşmediyse tekrar dene
+                if toolKey and KitchenAI.LearnedTools[toolKey] then
+                    local checkTools = getOwnedTools(freshChar)
+                    if (checkTools[KitchenAI.LearnedTools[toolKey]] or 0) > 0 then
+                        KitchenAI.ConsecutiveFails = 0
+                        KitchenAI.LastActionTime = os.clock()
+                        return true
+                    end
+                elseif not expectDisappear then
+                    -- Tool kullanmayan (sunucu taraflı) oyunlarda v2 gibi akıcı devam et
+                    KitchenAI.ConsecutiveFails = 0
+                    KitchenAI.LastActionTime = os.clock()
+                    return true
+                end
             end
+
+            task.wait(0.12)
         end
 
-        task.wait(0.12)
-    end
-
-    KitchenAI.ConsecutiveFails = KitchenAI.ConsecutiveFails + 1
-    if KitchenAI.ConsecutiveFails >= 3 then
-        KitchenAI.CooldownUntil = os.clock() + 1.2
-        KitchenAI.ConsecutiveFails = 0
-    end
-    return false
-end
-
--- En kısa 3B rotayı hesapla (Desync sonrası sıra değiştirme destekli)
-local function getOptimalIngredientOrder(myPos, beef, potato, stovePos)
-    local beefPos = getPromptPos(beef)
-    local potatoPos = getPromptPos(potato)
-    if not beefPos or not potatoPos or not stovePos then return nil end
-
-    local distBeefFirst = (myPos - beefPos).Magnitude
-        + (beefPos - potatoPos).Magnitude
-        + (potatoPos - stovePos).Magnitude
-
-    local distPotatoFirst = (myPos - potatoPos).Magnitude
-        + (potatoPos - beefPos).Magnitude
-        + (beefPos - stovePos).Magnitude
-
-    local pickPotatoFirst = distPotatoFirst < distBeefFirst
-    if KitchenAI.FlipOrder then
-        pickPotatoFirst = not pickPotatoFirst
-    end
-
-    if pickPotatoFirst then
-        return {
-            { prompt = potato, flag = "HasPotato", key = "Potato", label = "Zeka: Patates Alınıyor..." },
-            { prompt = beef,   flag = "HasBeef",   key = "Beef",   label = "Zeka: Et Alınıyor..." },
-        }
-    else
-        return {
-            { prompt = beef,   flag = "HasBeef",   key = "Beef",   label = "Zeka: Et Alınıyor..." },
-            { prompt = potato, flag = "HasPotato", key = "Potato", label = "Zeka: Patates Alınıyor..." },
-        }
-    end
-end
-
--- Boş ocak pişirmeyi reddettiğinde takılmayı anında kıran kurtarma fonksiyonu
-local function handleStoveDesync(char)
-    KitchenAI.FlipOrder = not KitchenAI.FlipOrder
-    if KitchenAI.UsesClientInventory then
-        -- Gerçek envanteri yeniden oku: elinde olanı koru, sadece eksiği al
-        syncWithRealInventory(char)
-        -- İkisi de envanterde görünmüyorsa temizle
-        if KitchenAI.HasBeef and KitchenAI.HasPotato then
-            -- Envanter dolu göründüğü hâlde ocak reddettiyse kısa soğuma ver
-            KitchenAI.CooldownUntil = os.clock() + 0.8
+        KitchenAI.ConsecutiveFails = KitchenAI.ConsecutiveFails + 1
+        if KitchenAI.ConsecutiveFails >= 3 then
+            KitchenAI.CooldownUntil = os.clock() + 1.2
+            KitchenAI.ConsecutiveFails = 0
         end
-    else
-        -- Sunucu taraflı gizli envanterde sahte bayrakları temizle ki ocakta kilitlenmesin
-        KitchenAI.HasBeef = false
-        KitchenAI.HasPotato = false
-    end
-    setKitchenStatus("Zeka: Ocak senkronizasyonu düzeltiliyor, eksik malzeme taranıyor...", true)
-end
-
-local function checkAndKitchenFarm()
-    if not genv.AutoKitchen then return false end
-
-    if os.clock() < KitchenAI.CooldownUntil then
-        setKitchenStatus("Zeka: Kısa toparlanma bekleniyor...")
         return false
     end
 
-    local char, myRoot = getAliveRoot()
-    if not char or not myRoot then return false end
+    -- En kısa 3B rota (Ocak reddederse bir sonraki tur sırayı otomatik tersine çevirir)
+    local function getOptimalIngredientOrder(myPos, beef, potato, stovePos)
+        local beefPos = getPromptPos(beef)
+        local potatoPos = getPromptPos(potato)
+        if not beefPos or not potatoPos or not stovePos then return nil end
 
-    -- Her döngü başında gerçek envanterle senkronize ol
-    syncWithRealInventory(char)
+        local distBeefFirst = (myPos - beefPos).Magnitude
+            + (beefPos - potatoPos).Magnitude
+            + (potatoPos - stovePos).Magnitude
+
+        local distPotatoFirst = (myPos - potatoPos).Magnitude
+            + (potatoPos - beefPos).Magnitude
+            + (beefPos - stovePos).Magnitude
+
+        local pickPotatoFirst = distPotatoFirst < distBeefFirst
+        if KitchenAI.FlipOrder then
+            pickPotatoFirst = not pickPotatoFirst
+        end
+
+        if pickPotatoFirst then
+            return {
+                { prompt = potato, flag = "HasPotato", key = "Potato", label = "Zeka: Patates Alınıyor..." },
+                { prompt = beef,   flag = "HasBeef",   key = "Beef",   label = "Zeka: Et Alınıyor..." },
+            }
+        else
+            return {
+                { prompt = beef,   flag = "HasBeef",   key = "Beef",   label = "Zeka: Et Alınıyor..." },
+                { prompt = potato, flag = "HasPotato", key = "Potato", label = "Zeka: Patates Alınıyor..." },
+            }
+        end
+    end
+
+    -- KRİTİK ANTI-LOOP: Boş ocak pişirmeyi reddederse orada asla takılma!
+    local function handleStoveRejection(char)
+        KitchenAI.HasBeef = false
+        KitchenAI.HasPotato = false
+        KitchenAI.LastPrompt = nil
+        KitchenAI.FlipOrder = not KitchenAI.FlipOrder -- Bir sonraki turda diğer malzemeden (Et) başla
+        syncToolInventory(char) -- Elde gerçek Tool varsa (örn. Patates) onu koru, sadece eksiği al
+        setKitchenStatus("Zeka: Eksik malzeme algılandı, tamamlanıyor...", true)
+    end
+
+    checkAndKitchenFarm = function()
+        if not genv.AutoKitchen then return false end
+
+        if os.clock() < KitchenAI.CooldownUntil then
+            setKitchenStatus("Zeka: Kısa toparlanma bekleniyor...")
+            return false
+        end
+
+        local char, myRoot = getAliveRoot()
+        if not char or not myRoot then return false end
+
+        syncToolInventory(char)
+
+        -- ==========================================
+        -- 1. ÖNCELİK: HAZIR YEMEĞİ AL VE DEPOLA
+        -- ==========================================
+        local store = getPrompt(CONFIG.KitchenStoreKeywords, CONFIG.KitchenBlacklist, false)
+
+        if KitchenAI.HasReadyFood then
+            if isPromptValid(store, char) then
+                if smartInteract(store, "Zeka: Eldeki Yemek Depolanıyor...", false, 0.35, nil) then
+                    KitchenAI.HasReadyFood = false
+                    KitchenAI.StoreFailCount = 0
+                    return true
+                else
+                    KitchenAI.StoreFailCount = KitchenAI.StoreFailCount + 1
+                    if KitchenAI.StoreFailCount >= 2 and not KitchenAI.LearnedTools.ReadyFood then
+                        KitchenAI.HasReadyFood = false
+                        KitchenAI.StoreFailCount = 0
+                    end
+                end
+                return false
+            else
+                setKitchenStatus("Zeka: Elde yemek var ama depo dolu/bulunamadı!")
+                return false
+            end
+        end
+
+        local readyFood = getPrompt(CONFIG.KitchenReadyKeywords, CONFIG.KitchenBlacklist, false)
+        if isPromptValid(readyFood, char) then
+            if isPromptValid(store, char) then
+                if smartInteract(readyFood, "Zeka: Hazır Yemek Alınıyor...", true, 0.4, "ReadyFood") then
+                    KitchenAI.HasReadyFood = true
+
+                    if not isPromptValid(store, char) then
+                        store = getPrompt(CONFIG.KitchenStoreKeywords, CONFIG.KitchenBlacklist, false)
+                    end
+
+                    if isPromptValid(store, char) and smartInteract(store, "Zeka: Yemek Depolanıyor...", false, 0.35, nil) then
+                        KitchenAI.HasReadyFood = false
+                        KitchenAI.StoreFailCount = 0
+                        return true
+                    end
+                end
+                return false
+            else
+                setKitchenStatus("Zeka: Hazır yemek var fakat depo uygun değil!")
+            end
+        end
+
+        -- ==========================================
+        -- 2. ÖNCELİK: MALZEME TOPLA VE PİŞİR
+        -- ==========================================
+        local stove = getPrompt(CONFIG.KitchenCookKeywords, CONFIG.KitchenBlacklist, false)
+
+        if KitchenAI.HasBeef and KitchenAI.HasPotato then
+            if isPromptValid(stove, char) then
+                if smartInteract(stove, "Zeka: Eldeki Malzemeler Ocağa Koyuluyor...", true, 0.55, nil) then
+                    KitchenAI.HasBeef = false
+                    KitchenAI.HasPotato = false
+                    KitchenAI.FlipOrder = false
+                    return true
+                elseif isPromptValid(stove, char) then
+                    -- Ocak hâlâ boşsa takılı kalma, malzeme eksiğini anında tamamla
+                    handleStoveRejection(char)
+                end
+            else
+                setKitchenStatus("Zeka: Malzemeler hazır, boş ocak bekleniyor...")
+            end
+            return false
+        end
+
+        local beef = getPrompt(CONFIG.KitchenBeefKeywords, CONFIG.KitchenBlacklist, false)
+        local potato = getPrompt(CONFIG.KitchenPotatoKeywords, CONFIG.KitchenBlacklist, false)
+
+        local beefReady = KitchenAI.HasBeef or isPromptValid(beef, char)
+        local potatoReady = KitchenAI.HasPotato or isPromptValid(potato, char)
+
+        if isPromptValid(stove, char) and beefReady and potatoReady then
+            local stovePos = getPromptPos(stove)
+            if not stovePos then return false end
+
+            local tasks = {}
+            if not KitchenAI.HasBeef and not KitchenAI.HasPotato then
+                tasks = getOptimalIngredientOrder(myRoot.Position, beef, potato, stovePos) or {}
+            elseif not KitchenAI.HasBeef then
+                table.insert(tasks, { prompt = beef, flag = "HasBeef", key = "Beef", label = "Zeka: Eksik Et Alınıyor..." })
+            elseif not KitchenAI.HasPotato then
+                table.insert(tasks, { prompt = potato, flag = "HasPotato", key = "Potato", label = "Zeka: Eksik Patates Alınıyor..." })
+            end
+
+            for _, item in ipairs(tasks) do
+                syncToolInventory(char)
+                if not KitchenAI[item.flag] then
+                    if not smartInteract(item.prompt, item.label, false, 0.35, item.key) then
+                        return false
+                    end
+                    KitchenAI[item.flag] = true
+                end
+            end
+
+            if not isPromptValid(stove, char) then
+                stove = getPrompt(CONFIG.KitchenCookKeywords, CONFIG.KitchenBlacklist, false)
+            end
+
+            if isPromptValid(stove, char) then
+                if smartInteract(stove, "Zeka: Ocağa Koyuluyor...", true, 0.55, nil) then
+                    KitchenAI.HasBeef = false
+                    KitchenAI.HasPotato = false
+                    KitchenAI.FlipOrder = false
+                    return true
+                elseif isPromptValid(stove, char) then
+                    handleStoveRejection(char)
+                end
+            else
+                setKitchenStatus("Zeka: Hedef ocak doldu, yeni boş ocak bekleniyor...")
+            end
+            return false
+        end
+
+        -- ==========================================
+        -- 3. DURUM: BEKLEME RAPORLAMASI
+        -- ==========================================
+        if not beefReady and not potatoReady then
+            setKitchenStatus("Zeka: Et ve Patates kalmadı, yenilenmesi bekleniyor...")
+        elseif not beefReady then
+            setKitchenStatus("Zeka: Et kalmadı, bekleniyor...")
+        elseif not potatoReady then
+            setKitchenStatus("Zeka: Patates kalmadı, bekleniyor...")
+        elseif not isPromptValid(stove, char) then
+            setKitchenStatus("Zeka: Tüm ocaklar dolu, yemeklerin pişmesi bekleniyor...")
+        else
+            setKitchenStatus("Zeka: Yeni mutfak eylemi bekleniyor...")
+        end
+
+        return false
+    end
+end
 
     -- ==========================================
     -- 1. ÖNCELİK: HAZIR YEMEĞİ AL VE DEPOLA
