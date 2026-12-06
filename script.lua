@@ -681,141 +681,402 @@ local function checkAndBurnCoffins()
 end
 
 -- ==========================================
--- GÖREV 4: GELİŞMİŞ AKILLI KITCHEN (AI v2)
+-- GÖREV 4: GELİŞMİŞ AKILLI KITCHEN (AI v3 - ANTI-DESYNC)
 -- ==========================================
+local Players = game:GetService("Players")
+
 local KitchenAI = {
     HasReadyFood = false,
     HasBeef = false,
     HasPotato = false,
+
+    -- Otomatik öğrenilen gerçek envanter isimleri (Tool / Attribute / Value)
+    UsesClientInventory = false,
+    LearnedNames = {
+        Beef = nil,
+        Potato = nil,
+        ReadyFood = nil,
+    },
+
     LastActionTime = 0,
     LastChar = nil,
     LastStatusTime = 0,
     CooldownUntil = 0,
     ConsecutiveFails = 0,
+    StoreFailCount = 0,
+    FlipOrder = false,
 
     -- Ayarlar
-    StateTimeout = 20,      -- Eldeki eşya hafızasının sıfırlanma süresi (sn)
-    MaxRetries = 2,         -- Başarısız etkileşimde tekrar deneme sayısı
-    InteractDist = 3.2,     -- Bu mesafedeysek tekrar yürümeden direkt etkileşime geç
+    StateTimeout = 25,      -- Sanal hafıza zaman aşımı (sn)
+    MaxRetries = 2,         -- Başarısız etkileşimde tekrar deneme
+    InteractDist = 1.6,     -- Sıkı etkileşim mesafesi (sunucu reddini önler)
 }
 
--- Hafızayı sıfırla (Ölüm, zaman aşımı veya görev bitimi)
+-- Eylem fiillerini ayıklayıp gerçek nesne adını eşleştiren kelime filtresi
+local IGNORE_WORDS = {
+    take = true, grab = true, get = true, pick = true, up = true,
+    put = true, place = true, use = true, cook = true, store = true,
+    collect = true, hold = true, interact = true,
+    al = true, koy = true, pisir = true, depola = true, topla = true,
+}
+
+local function normalizeText(str)
+    return string.lower(tostring(str or ""))
+end
+
+local function matchesKeywords(itemName, keywords, blacklist)
+    local lowerName = normalizeText(itemName)
+    if lowerName == "" then return false end
+
+    -- Kara liste kontrolü
+    if type(blacklist) == "table" then
+        for _, bad in ipairs(blacklist) do
+            local b = normalizeText(bad)
+            if b ~= "" and string.find(lowerName, b, 1, true) then
+                return false
+            end
+        end
+    end
+
+    if type(keywords) == "string" then
+        keywords = { keywords }
+    end
+    if type(keywords) ~= "table" then return false end
+
+    for _, rawKw in ipairs(keywords) do
+        local kw = normalizeText(rawKw)
+        if kw ~= "" then
+            -- 1. Doğrudan eşleşme
+            if string.find(lowerName, kw, 1, true) or string.find(kw, lowerName, 1, true) then
+                return true
+            end
+            -- 2. Fiil ayıklamalı çekirdek isim eşleşmesi (Örn: "Take Potato" -> "potato")
+            for word in string.gmatch(kw, "%a+") do
+                if #word >= 3 and not IGNORE_WORDS[word] then
+                    if string.find(lowerName, word, 1, true) then
+                        return true
+                    end
+                end
+            end
+        end
+    end
+
+    return false
+end
+
+-- Oyuncunun gerçek envanterini (Backpack + Character Tool + Attribute + ValueBase) anlık fotoğrafla
+local function takeInventorySnapshot(char)
+    local snap = {
+        tools = {},
+        values = {},
+    }
+
+    local lp = Players.LocalPlayer
+    if not lp then return snap end
+
+    local function scanContainer(container)
+        if not container then return end
+        for _, child in ipairs(container:GetChildren()) do
+            if child:IsA("Tool") then
+                snap.tools[child.Name] = (snap.tools[child.Name] or 0) + 1
+            elseif child:IsA("IntValue") or child:IsA("NumberValue") then
+                snap.values["val:" .. child.Name] = child.Value
+            elseif child:IsA("BoolValue") then
+                snap.values["bool:" .. child.Name] = child.Value
+            elseif child:IsA("StringValue") then
+                snap.values["str:" .. child.Name] = child.Value
+            end
+        end
+    end
+
+    scanContainer(lp:FindFirstChildOfClass("Backpack"))
+    scanContainer(char)
+
+    -- Attribute taraması (bazı oyunlar malzemeyi Attribute olarak tutar)
+    local function scanAttributes(inst, prefix)
+        if not inst then return end
+        local ok, attrs = pcall(function() return inst:GetAttributes() end)
+        if ok and type(attrs) == "table" then
+            for k, v in pairs(attrs) do
+                if type(v) == "number" or type(v) == "boolean" or type(v) == "string" then
+                    snap.values[prefix .. k] = v
+                end
+            end
+        end
+    end
+
+    scanAttributes(lp, "pattr:")
+    scanAttributes(char, "cattr:")
+
+    return snap
+end
+
+-- İki fotoğraf arasında yeni eşya/değer artışı oldu mu kontrol et ve ismini öğren
+local function detectInventoryGain(beforeSnap, afterSnap, itemKey)
+    -- 1. Yeni Tool geldi mi?
+    for name, count in pairs(afterSnap.tools) do
+        if count > (beforeSnap.tools[name] or 0) then
+            KitchenAI.UsesClientInventory = true
+            if itemKey and KitchenAI.LearnedNames[itemKey] == nil then
+                KitchenAI.LearnedNames[itemKey] = { kind = "tool", key = name }
+            end
+            return true
+        end
+    end
+
+    -- 2. Sayısal/Mantıksal değer arttı mı veya true oldu mu?
+    for key, val in pairs(afterSnap.values) do
+        local oldVal = beforeSnap.values[key]
+        local gained = false
+        if type(val) == "number" and val > (type(oldVal) == "number" and oldVal or 0) then
+            gained = true
+        elseif type(val) == "boolean" and val == true and oldVal ~= true then
+            gained = true
+        elseif type(val) == "string" and val ~= "" and val ~= oldVal then
+            gained = true
+        end
+
+        if gained then
+            KitchenAI.UsesClientInventory = true
+            if itemKey and KitchenAI.LearnedNames[itemKey] == nil then
+                KitchenAI.LearnedNames[itemKey] = { kind = "value", key = key }
+            end
+            return true
+        end
+    end
+
+    return false
+end
+
+-- Belirli bir eşya gerçek envanterde şu an mevcut mu?
+local function hasRealItem(snap, itemKey, keywords)
+    local learned = KitchenAI.LearnedNames[itemKey]
+    if learned then
+        if learned.kind == "tool" then
+            return (snap.tools[learned.key] or 0) > 0
+        elseif learned.kind == "value" then
+            local v = snap.values[learned.key]
+            if type(v) == "number" then return v > 0 end
+            if type(v) == "boolean" then return v == true end
+            if type(v) == "string" then return v ~= "" end
+            return false
+        end
+    end
+
+    -- Henüz öğrenilmediyse anahtar kelimelerle Backpack/Character Tool kontrolü yap
+    for toolName, count in pairs(snap.tools) do
+        if count > 0 and matchesKeywords(toolName, keywords, CONFIG.KitchenBlacklist) then
+            KitchenAI.UsesClientInventory = true
+            KitchenAI.LearnedNames[itemKey] = { kind = "tool", key = toolName }
+            return true
+        end
+    end
+
+    return false
+end
+
+-- Hafızayı sıfırla (Ölüm, zaman aşımı veya tam temizlik)
 local function resetKitchenState()
     KitchenAI.HasReadyFood = false
     KitchenAI.HasBeef = false
     KitchenAI.HasPotato = false
     KitchenAI.LastActionTime = 0
+    KitchenAI.StoreFailCount = 0
+end
+
+-- Gerçek envanterle bot hafızasını senkronize et
+local function syncWithRealInventory(char)
+    local snap = takeInventorySnapshot(char)
+
+    local realReady = hasRealItem(snap, "ReadyFood", CONFIG.KitchenReadyKeywords)
+    local realBeef = hasRealItem(snap, "Beef", CONFIG.KitchenBeefKeywords)
+    local realPotato = hasRealItem(snap, "Potato", CONFIG.KitchenPotatoKeywords)
+
+    if KitchenAI.UsesClientInventory then
+        -- Gerçek envanter aktifse tek doğruluk kaynağı oyunun kendisidir
+        if KitchenAI.LearnedNames.ReadyFood ~= nil or realReady then
+            KitchenAI.HasReadyFood = realReady
+        end
+        if KitchenAI.LearnedNames.Beef ~= nil or realBeef then
+            KitchenAI.HasBeef = realBeef
+        end
+        if KitchenAI.LearnedNames.Potato ~= nil or realPotato then
+            KitchenAI.HasPotato = realPotato
+        end
+    end
+
+    return snap
 end
 
 -- Karakterin hayatta ve geçerli olduğunu doğrula
 local function getAliveRoot()
     if not genv.AutoKitchen then return nil, nil end
     local char, root, hum = getCharacterParts()
-    if not root or not root.Parent then return nil, nil end
+    if not char or not root or not root.Parent then return nil, nil end
     if hum and typeof(hum) == "Instance" and hum:IsA("Humanoid") and hum.Health <= 0 then
         resetKitchenState()
         return nil, nil
     end
 
-    -- Karakter yenilendiyse (respawn) eldeki eşya hafızasını temizle
     if KitchenAI.LastChar ~= char then
         KitchenAI.LastChar = char
         resetKitchenState()
     end
 
-    -- Uzun süre işlem yapılmadıysa takılı kalmış hafızayı sıfırla
-    if KitchenAI.LastActionTime > 0 and (os.clock() - KitchenAI.LastActionTime) > KitchenAI.StateTimeout then
-        resetKitchenState()
+    if not KitchenAI.UsesClientInventory and KitchenAI.LastActionTime > 0 then
+        if (os.clock() - KitchenAI.LastActionTime) > KitchenAI.StateTimeout then
+            resetKitchenState()
+        end
     end
 
     return char, root
 end
 
--- Prompt hâlâ oyunda ve aktif mi kontrol et
-local function isPromptValid(prompt)
+-- Prompt hâlâ oyunda, aktif ve kendi karakterimizin içinde değil mi kontrol et
+local function isPromptValid(prompt, char)
     if not prompt then return false end
     if typeof(prompt) == "Instance" then
         if not prompt.Parent then return false end
+        if char and prompt:IsDescendantOf(char) then return false end
         if prompt:IsA("ProximityPrompt") and not prompt.Enabled then return false end
     end
     return true
 end
 
--- Durum yazısını gereksiz spam yapmadan güncelle
+-- Durum yazısını spam yapmadan güncelle
 local function setKitchenStatus(msg, force)
     local now = os.clock()
-    if force or (now - KitchenAI.LastStatusTime >= 0.4) then
+    if force or (now - KitchenAI.LastStatusTime >= 0.35) then
         KitchenAI.LastStatusTime = now
         updateUIStatus(msg)
     end
 end
 
--- Akıllı etkileşim: Mesafe kontrolü, canlı doğrulama, dinamik bekleme ve tekrar deneme
-local function smartInteract(prompt, statusMsg, expectDisappear, maxWait)
-    maxWait = maxWait or 0.35
+-- Hareket sonrası karakterin kayma ivmesinin durmasını bekle (sunucu menzil reddini önler)
+local function waitUntilSettled(root, maxSettle)
+    local elapsed = 0
+    while elapsed < (maxSettle or 0.2) do
+        if not genv.AutoKitchen or not root or not root.Parent then return end
+        local vel = root.AssemblyLinearVelocity
+        local horizontalSpeed = Vector3.new(vel.X, 0, vel.Z).Magnitude
+        if horizontalSpeed < 2.5 then
+            return
+        end
+        task.wait(0.04)
+        elapsed = elapsed + 0.04
+    end
+end
+
+-- Akıllı etkileşim: İvme kontrolü, HoldDuration uyumu, gerçek envanter doğrulaması
+local function smartInteract(prompt, statusMsg, opts)
+    opts = opts or {}
+    local expectDisappear = opts.expectDisappear == true
+    local expectGainKey = opts.expectGainKey -- "Beef", "Potato", "ReadyFood" veya nil
+    local baseWait = opts.baseWait or 0.4
+
+    -- Prompt'un kendi HoldDuration değerini hesaba kat
+    local holdDuration = 0
+    if typeof(prompt) == "Instance" and prompt:IsA("ProximityPrompt") then
+        holdDuration = prompt.HoldDuration or 0
+    end
+    local maxWait = math.max(baseWait, holdDuration + 0.35)
 
     for attempt = 1, KitchenAI.MaxRetries do
-        if not genv.AutoKitchen then return false end
-        if not isPromptValid(prompt) then return false end
+        local char, root = getAliveRoot()
+        if not char or not root then return false end
+        if not isPromptValid(prompt, char) then return false end
 
         local targetPos = getPromptPos(prompt)
-        local _, root = getAliveRoot()
-        if not targetPos or not root then return false end
+        if not targetPos then return false end
 
         setKitchenStatus(statusMsg, attempt == 1)
 
-        -- Zaten hedefin dibindeysek gereksiz hareket çağrısını atla
         local dist = (root.Position - targetPos).Magnitude
         local arrived = true
         if dist > KitchenAI.InteractDist then
-            arrived = moveToPosition(targetPos, 0.6)
+            arrived = moveToPosition(targetPos, 0.5)
         end
 
         if arrived then
-            -- Vardıktan sonra karakteri ve prompt'u tekrar doğrula
-            local _, freshRoot = getAliveRoot()
+            local freshChar, freshRoot = getAliveRoot()
             local freshPos = getPromptPos(prompt)
-            if not freshRoot or not freshPos or not isPromptValid(prompt) then
+            if not freshChar or not freshRoot or not freshPos or not isPromptValid(prompt, freshChar) then
                 return false
             end
 
+            -- Kayma ivmesi dursun, sunucu konumu net görsün
+            waitUntilSettled(freshRoot, 0.18)
+
+            local beforeSnap = expectGainKey and takeInventorySnapshot(freshChar) or nil
+
             firePrompt(prompt, freshRoot, freshPos, false)
 
-            -- Dinamik bekleme: Prompt erken kaybolursa/kapanırsa süreyi beklemeden çık
+            -- Dinamik doğrulama döngüsü
             local waited = 0
             local step = 0.05
+            local confirmed = false
+
             while waited < maxWait do
                 if not genv.AutoKitchen then return false end
-                if expectDisappear and not isPromptValid(prompt) then
-                    KitchenAI.ConsecutiveFails = 0
-                    KitchenAI.LastActionTime = os.clock()
-                    return true
+
+                -- Doğrulama 1: Prompt kapandı veya yok oldu (Ocak / Hazır Yemek)
+                if expectDisappear and not isPromptValid(prompt, freshChar) then
+                    confirmed = true
+                    break
                 end
+
+                -- Doğrulama 2: Envanterde gerçek eşya/değer artışı yakalandı (Et / Patates / Hazır Yemek)
+                if expectGainKey and beforeSnap then
+                    local currentSnap = takeInventorySnapshot(freshChar)
+                    if detectInventoryGain(beforeSnap, currentSnap, expectGainKey) then
+                        confirmed = true
+                        break
+                    end
+                end
+
                 task.wait(step)
                 waited = waited + step
             end
 
-            -- Kaybolması gerekmeyen promptlarda (malzeme sandığı, depo vb.) işlem başarılı kabul edilir
-            if not expectDisappear then
+            -- Son karar mekanizması
+            if confirmed then
+                KitchenAI.ConsecutiveFails = 0
+                KitchenAI.LastActionTime = os.clock()
+                return true
+            end
+
+            -- Eğer oyun istemci envanteri kullanıyorsa ve eşya envantere DÜŞMEDİYSE başarısız say ve tekrar dene!
+            if expectGainKey and KitchenAI.UsesClientInventory then
+                local checkSnap = takeInventorySnapshot(freshChar)
+                local kw = (expectGainKey == "Beef" and CONFIG.KitchenBeefKeywords)
+                    or (expectGainKey == "Potato" and CONFIG.KitchenPotatoKeywords)
+                    or CONFIG.KitchenReadyKeywords
+                if hasRealItem(checkSnap, expectGainKey, kw) then
+                    KitchenAI.ConsecutiveFails = 0
+                    KitchenAI.LastActionTime = os.clock()
+                    return true
+                end
+                -- Gerçekten alınamadı, sonraki denemeye geç
+            elseif not expectDisappear then
+                -- Sunucu taraflı gizli envanter kullanan oyunlar için güvenli geçiş
                 KitchenAI.ConsecutiveFails = 0
                 KitchenAI.LastActionTime = os.clock()
                 return true
             end
         end
 
-        -- Başarısız deneme sonrası kısa nefeslenme
-        task.wait(0.1)
+        task.wait(0.12)
     end
 
     KitchenAI.ConsecutiveFails = KitchenAI.ConsecutiveFails + 1
     if KitchenAI.ConsecutiveFails >= 3 then
-        KitchenAI.CooldownUntil = os.clock() + 1.5
+        KitchenAI.CooldownUntil = os.clock() + 1.2
         KitchenAI.ConsecutiveFails = 0
     end
     return false
 end
 
--- En kısa 3B rotayı hesapla (Et -> Patates -> Ocak vs. Patates -> Et -> Ocak)
+-- En kısa 3B rotayı hesapla (Desync sonrası sıra değiştirme destekli)
 local function getOptimalIngredientOrder(myPos, beef, potato, stovePos)
     local beefPos = getPromptPos(beef)
     local potatoPos = getPromptPos(potato)
@@ -829,30 +1090,390 @@ local function getOptimalIngredientOrder(myPos, beef, potato, stovePos)
         + (potatoPos - beefPos).Magnitude
         + (beefPos - stovePos).Magnitude
 
-    if distPotatoFirst < distBeefFirst then
+    local pickPotatoFirst = distPotatoFirst < distBeefFirst
+    if KitchenAI.FlipOrder then
+        pickPotatoFirst = not pickPotatoFirst
+    end
+
+    if pickPotatoFirst then
         return {
-            { prompt = potato, flag = "HasPotato", label = "Zeka: Patates Alınıyor (Kısa Rota)..." },
-            { prompt = beef,   flag = "HasBeef",   label = "Zeka: Et Alınıyor..." }
+            { prompt = potato, flag = "HasPotato", key = "Potato", label = "Zeka: Patates Alınıyor..." },
+            { prompt = beef,   flag = "HasBeef",   key = "Beef",   label = "Zeka: Et Alınıyor..." },
         }
     else
         return {
-            { prompt = beef,   flag = "HasBeef",   label = "Zeka: Et Alınıyor (Kısa Rota)..." },
-            { prompt = potato, flag = "HasPotato", label = "Zeka: Patates Alınıyor..." }
+            { prompt = beef,   flag = "HasBeef",   key = "Beef",   label = "Zeka: Et Alınıyor..." },
+            { prompt = potato, flag = "HasPotato", key = "Potato", label = "Zeka: Patates Alınıyor..." },
         }
     end
+end
+
+-- Boş ocak pişirmeyi reddettiğinde takılmayı anında kıran kurtarma fonksiyonu
+local function handleStoveDesync(char)
+    KitchenAI.FlipOrder = not KitchenAI.FlipOrder
+    if KitchenAI.UsesClientInventory then
+        -- Gerçek envanteri yeniden oku: elinde olanı koru, sadece eksiği al
+        syncWithRealInventory(char)
+        -- İkisi de envanterde görünmüyorsa temizle
+        if KitchenAI.HasBeef and KitchenAI.HasPotato then
+            -- Envanter dolu göründüğü hâlde ocak reddettiyse kısa soğuma ver
+            KitchenAI.CooldownUntil = os.clock() + 0.8
+        end
+    else
+        -- Sunucu taraflı gizli envanterde sahte bayrakları temizle ki ocakta kilitlenmesin
+        KitchenAI.HasBeef = false
+        KitchenAI.HasPotato = false
+    end
+    setKitchenStatus("Zeka: Ocak senkronizasyonu düzeltiliyor, eksik malzeme taranıyor...", true)
 end
 
 local function checkAndKitchenFarm()
     if not genv.AutoKitchen then return false end
 
-    -- Anti-Stuck: Arka arkaya hatalı prompt denk geldiyse kısa soğuma süresi uygula
     if os.clock() < KitchenAI.CooldownUntil then
-        setKitchenStatus("Zeka: Hatalı nesne atlanıyor, yeniden taranıyor...")
+        setKitchenStatus("Zeka: Kısa toparlanma bekleniyor...")
         return false
     end
 
-    local _, myRoot = getAliveRoot()
-    if not myRoot then return false end
+    local char, myRoot = getAliveRoot()
+    if not char or not myRoot then return false end
+
+    -- Her döngü başında gerçek envanterle senkronize ol
+    syncWithRealInventory(char)
+
+    -- ==========================================
+    -- 1. ÖNCELİK: HAZIR YEMEĞİ AL VE DEPOLA
+    -- ==========================================
+    local store = getPrompt(CONFIG.KitchenStoreKeywords, CONFIG.KitchenBlacklist, false)
+
+    if KitchenAI.HasReadyFood then
+        if isPromptValid(store, char) then
+            if smartInteract(store, "Zeka: Eldeki Yemek Depolanıyor...", { expectDisappear = false, baseWait = 0.35 }) then
+                KitchenAI.HasReadyFood = false
+                KitchenAI.StoreFailCount = 0
+                return true
+            else
+                KitchenAI.StoreFailCount = KitchenAI.StoreFailCount + 1
+                if KitchenAI.StoreFailCount >= 2 and not KitchenAI.UsesClientInventory then
+                    KitchenAI.HasReadyFood = false
+                    KitchenAI.StoreFailCount = 0
+                end
+            end
+            return false
+        else
+            setKitchenStatus("Zeka: Elde yemek var ama depo dolu/bulunamadı!")
+            return false
+        end
+    end
+
+    local readyFood = getPrompt(CONFIG.KitchenReadyKeywords, CONFIG.KitchenBlacklist, false)
+    if isPromptValid(readyFood, char) then
+        if isPromptValid(store, char) then
+            if smartInteract(readyFood, "Zeka: Hazır Yemek Alınıyor...", {
+                expectDisappear = true,
+                expectGainKey = "ReadyFood",
+                baseWait = 0.45,
+            }) then
+                KitchenAI.HasReadyFood = true
+
+                if not isPromptValid(store, char) then
+                    store = getPrompt(CONFIG.KitchenStoreKeywords, CONFIG.KitchenBlacklist, false)
+                end
+
+                if isPromptValid(store, char) and smartInteract(store, "Zeka: Yemek Depolanıyor...", {
+                    expectDisappear = false,
+                    baseWait = 0.35,
+                }) then
+                    KitchenAI.HasReadyFood = false
+                    KitchenAI.StoreFailCount = 0
+                    return true
+                end
+            end
+            return false
+        else
+            setKitchenStatus("Zeka: Hazır yemek var fakat depo uygun değil!")
+        end
+    end
+
+    -- ==========================================
+    -- 2. ÖNCELİK: MALZEME TOPLA VE PİŞİR
+    -- ==========================================
+    local stove = getPrompt(CONFIG.KitchenCookKeywords, CONFIG.KitchenBlacklist, false)
+
+    -- İki malzeme de doğrulanmışsa direkt boş ocağa git
+    if KitchenAI.HasBeef and KitchenAI.HasPotato then
+        if isPromptValid(stove, char) then
+            local cooked = smartInteract(stove, "Zeka: Malzemeler Ocağa Koyuluyor...", {
+                expectDisappear = true,
+                baseWait = 0.55,
+            })
+            if cooked then
+                KitchenAI.HasBeef = false
+                KitchenAI.HasPotato = false
+                KitchenAI.FlipOrder = false
+                return true
+            elseif isPromptValid(stove, char) then
+                -- KRİTİK DÜZELTME: Ocak hâlâ boş ve aktifse malzeme eksikliği/desync vardır!
+                handleStoveDesync(char)
+            end
+        else
+            setKitchenStatus("Zeka: Malzemeler hazır, boş ocak bekleniyor...")
+        end
+        return false
+    end
+
+    local beef = getPrompt(CONFIG.KitchenBeefKeywords, CONFIG.KitchenBlacklist, false)
+    local potato = getPrompt(CONFIG.KitchenPotatoKeywords, CONFIG.KitchenBlacklist, false)
+
+    local beefReady = KitchenAI.HasBeef or isPromptValid(beef, char)
+    local potatoReady = KitchenAI.HasPotato or isPromptValid(potato, char)
+
+    if isPromptValid(stove, char) and beefReady and potatoReady then
+        local stovePos = getPromptPos(stove)
+        if not stovePos then return false end
+
+        -- SADECE eksik olan malzemeleri görev listesine ekle (elinde olanı asla tekrar alma)
+        local tasks = {}
+        if not KitchenAI.HasBeef and not KitchenAI.HasPotato then
+            tasks = getOptimalIngredientOrder(myRoot.Position, beef, potato, stovePos) or {}
+        elseif not KitchenAI.HasBeef then
+            table.insert(tasks, { prompt = beef, flag = "HasBeef", key = "Beef", label = "Zeka: Eksik Et Alınıyor..." })
+        elseif not KitchenAI.HasPotato then
+            table.insert(tasks, { prompt = potato, flag = "HasPotato", key = "Potato", label = "Zeka: Eksik Patates Alınıyor..." })
+        end
+
+        for _, item in ipairs(tasks) do
+            -- Adıma başlamadan önce tekrar kontrol et (zaten alındıysa atla)
+            syncWithRealInventory(char)
+            if not KitchenAI[item.flag] then
+                local ok = smartInteract(item.prompt, item.label, {
+                    expectDisappear = false,
+                    expectGainKey = item.key,
+                    baseWait = 0.45,
+                })
+                if not ok then
+                    -- Eksik malzeme alınamadıysa ocağa boş gitme, anında çık
+                    return false
+                end
+                KitchenAI[item.flag] = true
+            end
+        end
+
+        -- Ocağa gitmeden önce iki malzemenin de gerçekten elimizde olduğunu son kez doğrula
+        syncWithRealInventory(char)
+        if not KitchenAI.HasBeef or not KitchenAI.HasPotato then
+            return false
+        end
+
+        -- Malzeme toplarken ocağı başkası kaptıysa yeni boş ocak bul
+        if not isPromptValid(stove, char) then
+            stove = getPrompt(CONFIG.KitchenCookKeywords, CONFIG.KitchenBlacklist, false)
+        end
+
+        if isPromptValid(stove, char) then
+            local cooked = smartInteract(stove, "Zeka: Ocağa Koyuluyor...", {
+                expectDisappear = true,
+                baseWait = 0.55,
+            })
+            if cooked then
+                KitchenAI.HasBeef = false
+                KitchenAI.HasPotato = false
+                KitchenAI.FlipOrder = false
+                return true
+            elseif isPromptValid(stove, char) then
+                handleStoveDesync(char)
+            end
+        else
+            setKitchenStatus("Zeka: Hedef ocak doldu, yeni boş ocak bekleniyor...")
+        end
+        return false
+    end
+
+    -- ==========================================
+    -- 3. DURUM: AKILLI BEKLEME RAPORLAMASI
+    -- ==========================================
+    if not beefReady and not potatoReady then
+        setKitchenStatus("Zeka: Et ve Patates kalmadı, yenilenmesi bekleniyor...")
+    elseif not beefReady then
+        setKitchenStatus("Zeka: Et kalmadı, bekleniyor...")
+    elseif not potatoReady then
+        setKitchenStatus("Zeka: Patates kalmadı, bekleniyor...")
+    elseif not isPromptValid(stove, char) then
+        setKitchenStatus("Zeka: Tüm ocaklar dolu, yemeklerin pişmesi bekleniyor...")
+    else
+        setKitchenStatus("Zeka: Yeni mutfak eylemi bekleniyor...")
+    end
+
+    return false
+end
+
+
+    -- ==========================================
+    -- 1. ÖNCELİK: HAZIR YEMEĞİ AL VE DEPOLA
+    -- ==========================================
+    local store = getPrompt(CONFIG.KitchenStoreKeywords, CONFIG.KitchenBlacklist, false)
+
+    if KitchenAI.HasReadyFood then
+        if isPromptValid(store, char) then
+            if smartInteract(store, "Zeka: Eldeki Yemek Depolanıyor...", { expectDisappear = false, baseWait = 0.35 }) then
+                KitchenAI.HasReadyFood = false
+                KitchenAI.StoreFailCount = 0
+                return true
+            else
+                KitchenAI.StoreFailCount = KitchenAI.StoreFailCount + 1
+                if KitchenAI.StoreFailCount >= 2 and not KitchenAI.UsesClientInventory then
+                    KitchenAI.HasReadyFood = false
+                    KitchenAI.StoreFailCount = 0
+                end
+            end
+            return false
+        else
+            setKitchenStatus("Zeka: Elde yemek var ama depo dolu/bulunamadı!")
+            return false
+        end
+    end
+
+    local readyFood = getPrompt(CONFIG.KitchenReadyKeywords, CONFIG.KitchenBlacklist, false)
+    if isPromptValid(readyFood, char) then
+        if isPromptValid(store, char) then
+            if smartInteract(readyFood, "Zeka: Hazır Yemek Alınıyor...", {
+                expectDisappear = true,
+                expectGainKey = "ReadyFood",
+                baseWait = 0.45,
+            }) then
+                KitchenAI.HasReadyFood = true
+
+                if not isPromptValid(store, char) then
+                    store = getPrompt(CONFIG.KitchenStoreKeywords, CONFIG.KitchenBlacklist, false)
+                end
+
+                if isPromptValid(store, char) and smartInteract(store, "Zeka: Yemek Depolanıyor...", {
+                    expectDisappear = false,
+                    baseWait = 0.35,
+                }) then
+                    KitchenAI.HasReadyFood = false
+                    KitchenAI.StoreFailCount = 0
+                    return true
+                end
+            end
+            return false
+        else
+            setKitchenStatus("Zeka: Hazır yemek var fakat depo uygun değil!")
+        end
+    end
+
+    -- ==========================================
+    -- 2. ÖNCELİK: MALZEME TOPLA VE PİŞİR
+    -- ==========================================
+    local stove = getPrompt(CONFIG.KitchenCookKeywords, CONFIG.KitchenBlacklist, false)
+
+    -- İki malzeme de doğrulanmışsa direkt boş ocağa git
+    if KitchenAI.HasBeef and KitchenAI.HasPotato then
+        if isPromptValid(stove, char) then
+            local cooked = smartInteract(stove, "Zeka: Malzemeler Ocağa Koyuluyor...", {
+                expectDisappear = true,
+                baseWait = 0.55,
+            })
+            if cooked then
+                KitchenAI.HasBeef = false
+                KitchenAI.HasPotato = false
+                KitchenAI.FlipOrder = false
+                return true
+            elseif isPromptValid(stove, char) then
+                -- KRİTİK DÜZELTME: Ocak hâlâ boş ve aktifse malzeme eksikliği/desync vardır!
+                handleStoveDesync(char)
+            end
+        else
+            setKitchenStatus("Zeka: Malzemeler hazır, boş ocak bekleniyor...")
+        end
+        return false
+    end
+
+    local beef = getPrompt(CONFIG.KitchenBeefKeywords, CONFIG.KitchenBlacklist, false)
+    local potato = getPrompt(CONFIG.KitchenPotatoKeywords, CONFIG.KitchenBlacklist, false)
+
+    local beefReady = KitchenAI.HasBeef or isPromptValid(beef, char)
+    local potatoReady = KitchenAI.HasPotato or isPromptValid(potato, char)
+
+    if isPromptValid(stove, char) and beefReady and potatoReady then
+        local stovePos = getPromptPos(stove)
+        if not stovePos then return false end
+
+        -- SADECE eksik olan malzemeleri görev listesine ekle (elinde olanı asla tekrar alma)
+        local tasks = {}
+        if not KitchenAI.HasBeef and not KitchenAI.HasPotato then
+            tasks = getOptimalIngredientOrder(myRoot.Position, beef, potato, stovePos) or {}
+        elseif not KitchenAI.HasBeef then
+            table.insert(tasks, { prompt = beef, flag = "HasBeef", key = "Beef", label = "Zeka: Eksik Et Alınıyor..." })
+        elseif not KitchenAI.HasPotato then
+            table.insert(tasks, { prompt = potato, flag = "HasPotato", key = "Potato", label = "Zeka: Eksik Patates Alınıyor..." })
+        end
+
+        for _, item in ipairs(tasks) do
+            -- Adıma başlamadan önce tekrar kontrol et (zaten alındıysa atla)
+            syncWithRealInventory(char)
+            if not KitchenAI[item.flag] then
+                local ok = smartInteract(item.prompt, item.label, {
+                    expectDisappear = false,
+                    expectGainKey = item.key,
+                    baseWait = 0.45,
+                })
+                if not ok then
+                    -- Eksik malzeme alınamadıysa ocağa boş gitme, anında çık
+                    return false
+                end
+                KitchenAI[item.flag] = true
+            end
+        end
+
+        -- Ocağa gitmeden önce iki malzemenin de gerçekten elimizde olduğunu son kez doğrula
+        syncWithRealInventory(char)
+        if not KitchenAI.HasBeef or not KitchenAI.HasPotato then
+            return false
+        end
+
+        -- Malzeme toplarken ocağı başkası kaptıysa yeni boş ocak bul
+        if not isPromptValid(stove, char) then
+            stove = getPrompt(CONFIG.KitchenCookKeywords, CONFIG.KitchenBlacklist, false)
+        end
+
+        if isPromptValid(stove, char) then
+            local cooked = smartInteract(stove, "Zeka: Ocağa Koyuluyor...", {
+                expectDisappear = true,
+                baseWait = 0.55,
+            })
+            if cooked then
+                KitchenAI.HasBeef = false
+                KitchenAI.HasPotato = false
+                KitchenAI.FlipOrder = false
+                return true
+            elseif isPromptValid(stove, char) then
+                handleStoveDesync(char)
+            end
+        else
+            setKitchenStatus("Zeka: Hedef ocak doldu, yeni boş ocak bekleniyor...")
+        end
+        return false
+    end
+
+    -- ==========================================
+    -- 3. DURUM: AKILLI BEKLEME RAPORLAMASI
+    -- ==========================================
+    if not beefReady and not potatoReady then
+        setKitchenStatus("Zeka: Et ve Patates kalmadı, yenilenmesi bekleniyor...")
+    elseif not beefReady then
+        setKitchenStatus("Zeka: Et kalmadı, bekleniyor...")
+    elseif not potatoReady then
+        setKitchenStatus("Zeka: Patates kalmadı, bekleniyor...")
+    elseif not isPromptValid(stove, char) then
+        setKitchenStatus("Zeka: Tüm ocaklar dolu, yemeklerin pişmesi bekleniyor...")
+    else
+        setKitchenStatus("Zeka: Yeni mutfak eylemi bekleniyor...")
+    end
+
+    return false
+end
+
 
     -- ==========================================
     -- 1. ÖNCELİK: HAZIR YEMEĞİ AL VE DEPOLA
