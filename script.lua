@@ -62,11 +62,6 @@ local CONFIG = {
 }
 
 local CoffinData = { State = "PICKUP" }
-local KitchenData = {
-    State = "CHECK_KITCHEN", -- CHECK_KITCHEN | PICKUP_BEEF | PICKUP_POTATO | COOK_FOOD | TAKE_FOOD | STORE_FOOD
-    HoldingCooked = false,
-    EmptyCrateCooldowns = {}
-}
 local Connections = {}
 local MainLoopRunning = false
 local ActiveTween = nil
@@ -248,7 +243,6 @@ end
 -- ==========================================
 local function getPromptPos(desc)
     if not desc or not desc.Parent then return nil end
-    if desc.Parent:IsA("Attachment") then return desc.Parent.WorldPosition end
     if desc.Parent:IsA("BasePart") then return desc.Parent.Position end
     if desc.Parent:IsA("Model") then 
         if desc.Parent.PrimaryPart then return desc.Parent.PrimaryPart.Position end
@@ -261,7 +255,7 @@ local function getPrompt(includeKws, excludeKws, ignoreEnabled)
     for _, desc in ipairs(Workspace:GetDescendants()) do
         if desc:IsA("ProximityPrompt") and desc.Parent then
             if ignoreEnabled or desc.Enabled then
-                local isValidParent = desc.Parent:IsA("BasePart") or desc.Parent:IsA("Model") or desc.Parent:IsA("Attachment")
+                local isValidParent = desc.Parent:IsA("BasePart") or desc.Parent:IsA("Model")
                 if isValidParent then
                     local fullText = string.lower((desc.ActionText or "").." "..(desc.ObjectText or "").." "..desc.Name.." "..desc.Parent.Name)
                     if desc.Parent.Parent then fullText = fullText .. " " .. string.lower(desc.Parent.Parent.Name) end
@@ -308,6 +302,7 @@ end
 local function isInCoffinRoom(rootPart)
     if not rootPart then return false end
     
+    -- 300'den 75'e düşürüldü. Ayrıca aynı katta(Y ekseni) olup olmadığı kontrolü eklendi.
     local maxDistance = 75
     local maxYDiff = 20
     
@@ -495,7 +490,9 @@ local function checkAndExecuteTargets()
             local tRoot = targetChar:FindFirstChild("HumanoidRootPart") or targetChar:FindFirstChild("Head")
             if not tRoot then return false end
 
-            local origSize = tRoot.Size
+            -- 1. Hitbox'ı aşırı büyütme (7 birim mesafede içine girmemek için max 4-5 yap)
+            
+           local origSize = tRoot.Size
             local origTrans = tRoot.Transparency
             local origCamType = Camera and Camera.CameraType or Enum.CameraType.Custom
             local origMouseBehavior = UserInputService.MouseBehavior
@@ -503,6 +500,7 @@ local function checkAndExecuteTargets()
             pcall(function()
                 tRoot.Size = Vector3.new(4, 4, 4)
                 tRoot.Transparency = 1
+                -- Oyunun kamerasını devre dışı bırak ve fareyi ekranın tam ortasına kilitle
                 if Camera then Camera.CameraType = Enum.CameraType.Scriptable end
                 UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
             end)
@@ -520,12 +518,14 @@ local function checkAndExecuteTargets()
                     standPos = Vector3.new(standPos.X, aimPos.Y, standPos.Z)
                     
                     pcall(function()
+                        -- Fareyi her karede ortada tut (oyun sıfırlarsa diye)
                         UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
 
                         local lookCFrame = CFrame.lookAt(standPos, aimPos)
                         rootPart.CFrame = lookCFrame
                         
                         if Camera then
+                            -- Kamerayı karakterin hemen arkasına/üstüne koy ve tam hedefe baktır
                             local camOffset = lookCFrame * CFrame.new(0, 1.5, 4)
                             Camera.CFrame = CFrame.lookAt(camOffset.Position, aimPos)
                         end
@@ -533,12 +533,14 @@ local function checkAndExecuteTargets()
                 end
             end)
 
+            -- Karakterin ve kameranın hedefe oturması için 1 kare bekle, sonra ateş et
             RunService.RenderStepped:Wait()
             pcall(function() weapon:Activate() end)
             
             while targetChar and targetChar:FindFirstChild("Humanoid") and targetChar.Humanoid.Health > 0 and genv.AutoGuardExecute do
                 if os.clock() - execStartTime > 5 then break end 
                 IsMoving = true
+                -- Yarı otomatik silahlarda tek sefer Activate yetmeyebilir, döngüde tetikle
                 pcall(function() weapon:Activate() end)
                 task.wait(0.05) 
                 executed = true
@@ -547,6 +549,7 @@ local function checkAndExecuteTargets()
             if aimConn then aimConn:Disconnect() end
             if humanoid then humanoid.AutoRotate = true end
             
+            -- Her şeyi eski haline döndür
             pcall(function()
                 if Camera then Camera.CameraType = origCamType end
                 UserInputService.MouseBehavior = origMouseBehavior
@@ -678,618 +681,301 @@ local function checkAndBurnCoffins()
 end
 
 -- ==========================================
--- GÖREV 4: AKILLI KITCHEN AI (SIFIRDAN YAZILMIŞ TAM SİSTEM)
--- (1. Kitchen Odası -> 2. PickUp Beef -> 3. PickUp Potatoes -> 4. Cook Food -> 5. Take Food -> 6. Store Food)
+-- GÖREV 4: GELİŞMİŞ AKILLI KITCHEN (AI v2)
 -- ==========================================
-local function stopKitchenTask(reasonText)
-    genv.AutoKitchen = false
-    KitchenData.State = "CHECK_KITCHEN"
-    KitchenData.HoldingCooked = false
-    if KitchenBtn then
-        KitchenBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 60)
-        KitchenBtn.Text = "4. KITCHEN OTO-FARM (ZEKİ YAPAY ZEKA): KAPALI"
-    end
-    updateUIStatus(reasonText)
-    pcall(function()
-        StarterGui:SetCore("SendNotification", {
-            Title = "Kitchen Görevi Tamamlandı",
-            Text = reasonText,
-            Duration = 5
-        })
-    end)
+local KitchenAI = {
+    HasReadyFood = false,
+    HasBeef = false,
+    HasPotato = false,
+    LastActionTime = 0,
+    LastChar = nil,
+    LastStatusTime = 0,
+    CooldownUntil = 0,
+    ConsecutiveFails = 0,
+
+    -- Ayarlar
+    StateTimeout = 20,      -- Eldeki eşya hafızasının sıfırlanma süresi (sn)
+    MaxRetries = 2,         -- Başarısız etkileşimde tekrar deneme sayısı
+    InteractDist = 3.2,     -- Bu mesafedeysek tekrar yürümeden direkt etkileşime geç
+}
+
+-- Hafızayı sıfırla (Ölüm, zaman aşımı veya görev bitimi)
+local function resetKitchenState()
+    KitchenAI.HasReadyFood = false
+    KitchenAI.HasBeef = false
+    KitchenAI.HasPotato = false
+    KitchenAI.LastActionTime = 0
 end
 
--- Altın Kural 5: Eldeki "Plate" nesnesini, üzerindeki sarı renkli patatesi ve çiğ bifteği algılar
-local function inspectHeldPlate()
-    local char = LocalPlayer.Character
-    if not char then
-        return { hasPlate = false, hasBeef = false, hasPotato = false, foodParts = 0, plateObj = nil }
+-- Karakterin hayatta ve geçerli olduğunu doğrula
+local function getAliveRoot()
+    if not genv.AutoKitchen then return nil, nil end
+    local char, root, hum = getCharacterParts()
+    if not root or not root.Parent then return nil, nil end
+    if hum and typeof(hum) == "Instance" and hum:IsA("Humanoid") and hum.Health <= 0 then
+        resetKitchenState()
+        return nil, nil
     end
 
-    local plateObj = nil
-    -- 1. Karakterin doğrudan altında "Plate" veya taşınan mutfak nesnesi ara
-    for _, child in ipairs(char:GetChildren()) do
-        if child:IsA("Tool") or child:IsA("Model") or child:IsA("BasePart") then
-            local lowerName = string.lower(child.Name)
-            local isWeapon = false
-            for _, w in ipairs(CONFIG.WeaponNames) do
-                if string.find(lowerName, w, 1, true) then isWeapon = true; break end
-            end
-            if not isWeapon and (string.find(lowerName, "plate", 1, true) or string.find(lowerName, "dish", 1, true) or string.find(lowerName, "food", 1, true) or string.find(lowerName, "beef", 1, true) or string.find(lowerName, "potato", 1, true)) then
-                plateObj = child
-                break
-            end
-        end
+    -- Karakter yenilendiyse (respawn) eldeki eşya hafızasını temizle
+    if KitchenAI.LastChar ~= char then
+        KitchenAI.LastChar = char
+        resetKitchenState()
     end
 
-    -- 2. Eğer el uzuvlarının (RightHand / LeftHand / Arm) içine eklendiyse orada ara
-    if not plateObj then
-        for _, limbName in ipairs({"RightHand", "LeftHand", "Right Arm", "Left Arm"}) do
-            local limb = char:FindFirstChild(limbName)
-            if limb then
-                for _, child in ipairs(limb:GetChildren()) do
-                    if child:IsA("Tool") or child:IsA("Model") or child:IsA("BasePart") then
-                        local lowerName = string.lower(child.Name)
-                        if string.find(lowerName, "plate", 1, true) or string.find(lowerName, "dish", 1, true) or string.find(lowerName, "food", 1, true) or string.find(lowerName, "beef", 1, true) or string.find(lowerName, "potato", 1, true) then
-                            plateObj = child
-                            break
-                        end
-                    end
-                end
-            end
-            if plateObj then break end
-        end
+    -- Uzun süre işlem yapılmadıysa takılı kalmış hafızayı sıfırla
+    if KitchenAI.LastActionTime > 0 and (os.clock() - KitchenAI.LastActionTime) > KitchenAI.StateTimeout then
+        resetKitchenState()
     end
 
-    if not plateObj then
-        KitchenData.HoldingCooked = false
-        return { hasPlate = false, hasBeef = false, hasPotato = false, foodParts = 0, plateObj = nil }
-    end
-
-    -- Plate üzerindeki parçaları isim VE renk (sarı patates / çiğ et) olarak tara
-    local hasBeef = false
-    local hasPotato = false
-    local foodParts = 0
-
-    local objectsToScan = { plateObj }
-    for _, desc in ipairs(plateObj:GetDescendants()) do
-        table.insert(objectsToScan, desc)
-    end
-
-    for _, obj in ipairs(objectsToScan) do
-        if obj:IsA("BasePart") and obj.Transparency < 0.92 then
-            local pName = string.lower(obj.Name)
-            local isPlateBase = (pName == "plate" or pName == "handle" or pName == "base" or pName == "tabak")
-
-            if not isPlateBase then
-                foodParts = foodParts + 1
-                local c = obj.Color
-
-                -- İsim kontrolü
-                if string.find(pName, "potato", 1, true) or string.find(pName, "patates", 1, true) or string.find(pName, "fries", 1, true) then
-                    hasPotato = true
-                elseif string.find(pName, "beef", 1, true) or string.find(pName, "meat", 1, true) or string.find(pName, "steak", 1, true) or string.find(pName, "et", 1, true) then
-                    hasBeef = true
-                else
-                    -- Renk kontrolü (Altın Kural 5: Sarı renkli patates / Kırmızımsı-kahverengi çiğ et)
-                    local isWhiteOrGrey = (math.abs(c.R - c.G) < 0.10 and math.abs(c.G - c.B) < 0.10)
-                    if not isWhiteOrGrey then
-                        if c.R > 0.52 and c.G > 0.42 and (c.G - c.B) > 0.20 then
-                            hasPotato = true
-                        elseif c.R > 0.32 and (c.R - c.G) > 0.08 and (c.R - c.B) > 0.12 then
-                            hasBeef = true
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    return {
-        hasPlate = true,
-        hasBeef = hasBeef,
-        hasPotato = hasPotato,
-        foodParts = foodParts,
-        plateObj = plateObj
-    }
+    return char, root
 end
 
--- Kutunun üzerindeki yazıyı (Beef / Potatoes) ve prompt durumunu okur
-local function getCrateLabelText(prompt)
-    local text = string.lower((prompt.ActionText or "") .. " " .. (prompt.ObjectText or "") .. " " .. prompt.Name)
-    local container = prompt.Parent
-    if container and container:IsA("Attachment") then container = container.Parent end
-    if container then
-        text = text .. " " .. string.lower(container.Name)
-        local modelParent = (container:IsA("Model") and container) or container:FindFirstAncestorWhichIsA("Model")
-        if modelParent and modelParent ~= Workspace and not modelParent:FindFirstChildOfClass("Humanoid") then
-            text = text .. " " .. string.lower(modelParent.Name)
-            for _, desc in ipairs(modelParent:GetDescendants()) do
-                if desc:IsA("TextLabel") and desc.Visible and desc.Text ~= "" then
-                    text = text .. " " .. string.lower(desc.Text)
-                end
-            end
-        else
-            for _, desc in ipairs(container:GetDescendants()) do
-                if desc:IsA("TextLabel") and desc.Visible and desc.Text ~= "" then
-                    text = text .. " " .. string.lower(desc.Text)
-                end
-            end
-        end
+-- Prompt hâlâ oyunda ve aktif mi kontrol et
+local function isPromptValid(prompt)
+    if not prompt then return false end
+    if typeof(prompt) == "Instance" then
+        if not prompt.Parent then return false end
+        if prompt:IsA("ProximityPrompt") and not prompt.Enabled then return false end
     end
-    return text
+    return true
 end
 
--- 6 Beef veya 6 Potatoes kutusundan aktif ve en yakın olanını bulur + kalan aktif kutu sayısını döndürür
-local function scanKitchenCrates(includeKws)
-    local _, myRoot, _ = getCharacterParts()
-    local bestPrompt = nil
-    local bestDist = math.huge
-    local availableCount = 0
-
-    for _, desc in ipairs(Workspace:GetDescendants()) do
-        if desc:IsA("ProximityPrompt") and desc.Parent and desc.Enabled then
-            local pos = getPromptPos(desc)
-            if pos and (not myRoot or math.abs(myRoot.Position.Y - pos.Y) <= 22) then
-                local label = getCrateLabelText(desc)
-
-                local blacklisted = false
-                for _, ex in ipairs(CONFIG.KitchenBlacklist) do
-                    if string.find(label, ex, 1, true) then blacklisted = true; break end
-                end
-
-                if not blacklisted then
-                    local matched = false
-                    for _, inc in ipairs(includeKws) do
-                        if string.find(label, inc, 1, true) then matched = true; break end
-                    end
-
-                    if matched and not string.find(label, "empty", 1, true) and not string.find(label, "boş", 1, true) then
-                        local cd = KitchenData.EmptyCrateCooldowns[desc]
-                        if not cd or os.clock() >= cd then
-                            KitchenData.EmptyCrateCooldowns[desc] = nil
-                            availableCount = availableCount + 1
-                            local dist = myRoot and (myRoot.Position - pos).Magnitude or 0
-                            if dist < bestDist then
-                                bestDist = dist
-                                bestPrompt = desc
-                            end
-                        end
-                    end
-                end
-            end
-        end
+-- Durum yazısını gereksiz spam yapmadan güncelle
+local function setKitchenStatus(msg, force)
+    local now = os.clock()
+    if force or (now - KitchenAI.LastStatusTime >= 0.4) then
+        KitchenAI.LastStatusTime = now
+        updateUIStatus(msg)
     end
-
-    return bestPrompt, availableCount
 end
 
--- 6 farklı ocak pişirme alanını tarar: boş ocakları ve pişmekte olan ocakları sayar
-local function scanKitchenStoves()
-    local _, myRoot, _ = getCharacterParts()
-    local bestEmptyStove = nil
-    local bestDist = math.huge
-    local emptyCount = 0
-    local busyCount = 0
+-- Akıllı etkileşim: Mesafe kontrolü, canlı doğrulama, dinamik bekleme ve tekrar deneme
+local function smartInteract(prompt, statusMsg, expectDisappear, maxWait)
+    maxWait = maxWait or 0.35
 
-    for _, desc in ipairs(Workspace:GetDescendants()) do
-        if desc:IsA("ProximityPrompt") and desc.Parent then
-            local pos = getPromptPos(desc)
-            if pos and (not myRoot or math.abs(myRoot.Position.Y - pos.Y) <= 22) then
-                local label = string.lower((desc.ActionText or "") .. " " .. (desc.ObjectText or "") .. " " .. desc.Name .. " " .. desc.Parent.Name)
-                local isCookPrompt = false
-                for _, inc in ipairs(CONFIG.KitchenCookKeywords) do
-                    if string.find(label, inc, 1, true) then isCookPrompt = true; break end
-                end
+    for attempt = 1, KitchenAI.MaxRetries do
+        if not genv.AutoKitchen then return false end
+        if not isPromptValid(prompt) then return false end
 
-                local isDoorOrExit = string.find(label, "door", 1, true) or string.find(label, "exit", 1, true) or string.find(label, "room", 1, true)
-                if isCookPrompt and not isDoorOrExit then
-                    if desc.Enabled then
-                        emptyCount = emptyCount + 1
-                        local dist = myRoot and (myRoot.Position - pos).Magnitude or 0
-                        if dist < bestDist then
-                            bestDist = dist
-                            bestEmptyStove = desc
-                        end
-                    else
-                        busyCount = busyCount + 1
-                    end
+        local targetPos = getPromptPos(prompt)
+        local _, root = getAliveRoot()
+        if not targetPos or not root then return false end
+
+        setKitchenStatus(statusMsg, attempt == 1)
+
+        -- Zaten hedefin dibindeysek gereksiz hareket çağrısını atla
+        local dist = (root.Position - targetPos).Magnitude
+        local arrived = true
+        if dist > KitchenAI.InteractDist then
+            arrived = moveToPosition(targetPos, 0.6)
+        end
+
+        if arrived then
+            -- Vardıktan sonra karakteri ve prompt'u tekrar doğrula
+            local _, freshRoot = getAliveRoot()
+            local freshPos = getPromptPos(prompt)
+            if not freshRoot or not freshPos or not isPromptValid(prompt) then
+                return false
+            end
+
+            firePrompt(prompt, freshRoot, freshPos, false)
+
+            -- Dinamik bekleme: Prompt erken kaybolursa/kapanırsa süreyi beklemeden çık
+            local waited = 0
+            local step = 0.05
+            while waited < maxWait do
+                if not genv.AutoKitchen then return false end
+                if expectDisappear and not isPromptValid(prompt) then
+                    KitchenAI.ConsecutiveFails = 0
+                    KitchenAI.LastActionTime = os.clock()
+                    return true
                 end
+                task.wait(step)
+                waited = waited + step
+            end
+
+            -- Kaybolması gerekmeyen promptlarda (malzeme sandığı, depo vb.) işlem başarılı kabul edilir
+            if not expectDisappear then
+                KitchenAI.ConsecutiveFails = 0
+                KitchenAI.LastActionTime = os.clock()
+                return true
             end
         end
+
+        -- Başarısız deneme sonrası kısa nefeslenme
+        task.wait(0.1)
     end
 
-    return bestEmptyStove, emptyCount, busyCount
-end
-
--- Altın Kural 2 & 3: Yeşil tik işaretini ve Take Food etkileşimini algılar
-local function findCookedFoodWithGreenTick()
-    local _, myRoot, _ = getCharacterParts()
-    local bestPrompt = nil
-    local bestScore = -math.huge
-
-    -- 1. Yeşil tik işareti (BillboardGui / SurfaceGui / Highlight) konumlarını topla
-    local greenTickPositions = {}
-    for _, desc in ipairs(Workspace:GetDescendants()) do
-        if desc:IsA("BillboardGui") or desc:IsA("SurfaceGui") then
-            if desc.Enabled then
-                local hasGreenTick = false
-                for _, guiObj in ipairs(desc:GetDescendants()) do
-                    if guiObj:IsA("ImageLabel") and guiObj.Visible then
-                        local c = guiObj.ImageColor3
-                        if c.G > 0.55 and c.G > (c.R * 1.25) and c.G > (c.B * 1.25) then
-                            hasGreenTick = true; break
-                        end
-                    elseif guiObj:IsA("TextLabel") and guiObj.Visible then
-                        local c = guiObj.TextColor3
-                        local t = string.lower(guiObj.Text or "")
-                        if (c.G > 0.55 and c.G > (c.R * 1.25)) or string.find(t, "✓", 1, true) or string.find(t, "✔", 1, true) or string.find(t, "ready", 1, true) then
-                            hasGreenTick = true; break
-                        end
-                    end
-                end
-                if hasGreenTick then
-                    local pos = getPromptPos(desc)
-                    if pos and (not myRoot or math.abs(myRoot.Position.Y - pos.Y) <= 22) then
-                        table.insert(greenTickPositions, pos)
-                    end
-                end
-            end
-        elseif desc:IsA("Highlight") and desc.Enabled then
-            local c = desc.FillColor
-            if c.G > 0.55 and c.G > (c.R * 1.3) and c.G > (c.B * 1.3) and desc.Parent then
-                local pos = getPromptPos(desc)
-                if pos and (not myRoot or math.abs(myRoot.Position.Y - pos.Y) <= 22) then
-                    table.insert(greenTickPositions, pos)
-                end
-            end
-        end
-    end
-
-    -- 2. Aktif Take Food etkileşimlerini tara ve yeşil tik yakınlığıyla eşleştir
-    for _, desc in ipairs(Workspace:GetDescendants()) do
-        if desc:IsA("ProximityPrompt") and desc.Parent and desc.Enabled then
-            local pos = getPromptPos(desc)
-            if pos and (not myRoot or math.abs(myRoot.Position.Y - pos.Y) <= 22) then
-                local label = string.lower((desc.ActionText or "") .. " " .. (desc.ObjectText or "") .. " " .. desc.Name .. " " .. desc.Parent.Name)
-                local blacklisted = false
-                for _, ex in ipairs(CONFIG.KitchenBlacklist) do
-                    if string.find(label, ex, 1, true) then blacklisted = true; break end
-                end
-
-                if not blacklisted then
-                    local isTakeFood = false
-                    for _, inc in ipairs(CONFIG.KitchenReadyKeywords) do
-                        if string.find(label, inc, 1, true) then isTakeFood = true; break end
-                    end
-
-                    local nearGreenTick = false
-                    for _, tickPos in ipairs(greenTickPositions) do
-                        if (pos - tickPos).Magnitude <= 8 then
-                            nearGreenTick = true
-                            break
-                        end
-                    end
-
-                    -- Cook Food değilse ve Take Food veya yeşil tik altındaki etkileşimse
-                    local isCookOnly = string.find(label, "cook", 1, true) and not isTakeFood
-                    if (isTakeFood or nearGreenTick) and not isCookOnly then
-                        local dist = myRoot and (myRoot.Position - pos).Magnitude or 0
-                        local tickBonus = nearGreenTick and 500 or 0
-                        local score = tickBonus - dist
-                        if score > bestScore then
-                            bestScore = score
-                            bestPrompt = desc
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    return bestPrompt
-end
-
--- Kitchen odasında olup olmadığımızı kontrol eder (Tabut odası mantığı)
-local function isInKitchenRoom(rootPart)
-    if not rootPart then return false end
-    local _, beefCount = scanKitchenCrates(CONFIG.KitchenBeefKeywords)
-    local _, potatoCount = scanKitchenCrates(CONFIG.KitchenPotatoKeywords)
-    local _, emptyStoves, busyStoves = scanKitchenStoves()
-    local storePrompt = getPrompt(CONFIG.KitchenStoreKeywords, CONFIG.KitchenBlacklist, false)
-
-    if (beefCount + potatoCount + emptyStoves + busyStoves) > 0 then
-        return true
-    end
-    if storePrompt then
-        local sPos = getPromptPos(storePrompt)
-        if sPos and math.abs(rootPart.Position.Y - sPos.Y) <= 22 and (rootPart.Position - sPos).Magnitude <= 160 then
-            return true
-        end
+    KitchenAI.ConsecutiveFails = KitchenAI.ConsecutiveFails + 1
+    if KitchenAI.ConsecutiveFails >= 3 then
+        KitchenAI.CooldownUntil = os.clock() + 1.5
+        KitchenAI.ConsecutiveFails = 0
     end
     return false
+end
+
+-- En kısa 3B rotayı hesapla (Et -> Patates -> Ocak vs. Patates -> Et -> Ocak)
+local function getOptimalIngredientOrder(myPos, beef, potato, stovePos)
+    local beefPos = getPromptPos(beef)
+    local potatoPos = getPromptPos(potato)
+    if not beefPos or not potatoPos or not stovePos then return nil end
+
+    local distBeefFirst = (myPos - beefPos).Magnitude
+        + (beefPos - potatoPos).Magnitude
+        + (potatoPos - stovePos).Magnitude
+
+    local distPotatoFirst = (myPos - potatoPos).Magnitude
+        + (potatoPos - beefPos).Magnitude
+        + (beefPos - stovePos).Magnitude
+
+    if distPotatoFirst < distBeefFirst then
+        return {
+            { prompt = potato, flag = "HasPotato", label = "Zeka: Patates Alınıyor (Kısa Rota)..." },
+            { prompt = beef,   flag = "HasBeef",   label = "Zeka: Et Alınıyor..." }
+        }
+    else
+        return {
+            { prompt = beef,   flag = "HasBeef",   label = "Zeka: Et Alınıyor (Kısa Rota)..." },
+            { prompt = potato, flag = "HasPotato", label = "Zeka: Patates Alınıyor..." }
+        }
+    end
 end
 
 local function checkAndKitchenFarm()
     if not genv.AutoKitchen then return false end
-    local _, myRoot, _ = getCharacterParts()
-    if not myRoot then return false end
 
-    -- ADIM 1: Kitchen odası kontrolü
-    if not isInKitchenRoom(myRoot) then
-        updateUIStatus("1. Adım: Kitchen odasına gidiniz!")
-        task.wait(1.0)
+    -- Anti-Stuck: Arka arkaya hatalı prompt denk geldiyse kısa soğuma süresi uygula
+    if os.clock() < KitchenAI.CooldownUntil then
+        setKitchenStatus("Zeka: Hatalı nesne atlanıyor, yeniden taranıyor...")
         return false
     end
 
-    local plate = inspectHeldPlate()
+    local _, myRoot = getAliveRoot()
+    if not myRoot then return false end
 
-    -- DURUM DEĞERLENDİRME & YÖNLENDİRME (CHECK_KITCHEN)
-    if KitchenData.State == "CHECK_KITCHEN" then
-        -- Elde Plate varsa ne durumda olduğuna bak:
-        if plate.hasPlate then
-            if KitchenData.HoldingCooked then
-                KitchenData.State = "STORE_FOOD"
-            elseif plate.hasBeef and plate.hasPotato then
-                KitchenData.State = "COOK_FOOD"
-            elseif plate.hasBeef and not plate.hasPotato then
-                KitchenData.State = "PICKUP_POTATO"
-            elseif plate.hasPotato and not plate.hasBeef then
-                KitchenData.State = "PICKUP_BEEF"
-            else
-                KitchenData.State = "PICKUP_POTATO"
+    -- ==========================================
+    -- 1. ÖNCELİK: HAZIR YEMEĞİ AL VE DEPOLA
+    -- ==========================================
+    local store = getPrompt(CONFIG.KitchenStoreKeywords, CONFIG.KitchenBlacklist, false)
+
+    -- Önceki turda yemek alınıp elde kaldıysa doğrudan depola
+    if KitchenAI.HasReadyFood then
+        if isPromptValid(store) then
+            if smartInteract(store, "Zeka: Eldeki Yemek Depolanıyor...", false, 0.3) then
+                KitchenAI.HasReadyFood = false
+                return true
             end
-            return true
-        end
-
-        -- Eller boşken:
-        -- Altın Kural 2 & 3: Önce yeşil tikli / Take Food etkileşimi açık pişmiş yemek var mı bak!
-        local readyPrompt = findCookedFoodWithGreenTick()
-        if readyPrompt then
-            KitchenData.State = "TAKE_FOOD"
-            return true
-        end
-
-        local _, emptyStoves, busyStoves = scanKitchenStoves()
-        local _, beefCount = scanKitchenCrates(CONFIG.KitchenBeefKeywords)
-        local _, potatoCount = scanKitchenCrates(CONFIG.KitchenPotatoKeywords)
-
-        -- Altın Kural 4: Beef veya Potatoes kalmadığında (ve ocakta pişmekte olan yemek kalmadığında) döngüyü sonlandır
-        if beefCount == 0 or potatoCount == 0 then
-            if busyStoves > 0 then
-                updateUIStatus("Malzeme bitti, ocaktaki yemeklerin pişmesi bekleniyor...")
-                task.wait(0.8)
-                return false
-            else
-                stopKitchenTask("Beef ve Potatoes bitti! Mutfak görevi tamamlandı.")
-                return false
-            end
-        end
-
-        -- Altın Kural 1: Bütün ocaklarda yemek varken (boş yer yokken) yemekler pişene kadar bekle
-        if emptyStoves == 0 then
-            updateUIStatus("Tüm ocaklar dolu (6/6), yemekler pişene kadar bekleniyor...")
-            task.wait(0.8)
             return false
-        end
-
-        -- Boş ocak var ve malzemeler mevcut -> 2. Adım: PickUp Beef
-        KitchenData.State = "PICKUP_BEEF"
-        return true
-
-    -- ADIM 2: PICKUP BEEF (Üzerinde Beef yazan 6 kutudan birine gider ve alır)
-    elseif KitchenData.State == "PICKUP_BEEF" then
-        if plate.hasPlate and plate.hasBeef then
-            KitchenData.State = plate.hasPotato and "COOK_FOOD" or "PICKUP_POTATO"
-            return true
-        end
-
-        local beefPrompt, beefCount = scanKitchenCrates(CONFIG.KitchenBeefKeywords)
-        if not beefPrompt or beefCount == 0 then
-            KitchenData.State = "CHECK_KITCHEN"
+        else
+            setKitchenStatus("Zeka: Elde yemek var ama depo dolu/bulunamadı!")
             return false
-        end
-
-        local beefPos = getPromptPos(beefPrompt)
-        if beefPos then
-            updateUIStatus("2. Adım: Beef kutusuna gidiliyor (PickUp Beef)...")
-            if moveToPosition(beefPos, 0.75) then
-                local _, rPart, _ = getCharacterParts()
-                if rPart then
-                    local beforeParts = inspectHeldPlate().foodParts
-                    firePrompt(beefPrompt, rPart, beefPos, false)
-
-                    local gotBeef = false
-                    local t0 = os.clock()
-                    while os.clock() - t0 < 1.0 do
-                        task.wait(0.1)
-                        local nowPlate = inspectHeldPlate()
-                        if nowPlate.hasBeef or (nowPlate.hasPlate and nowPlate.foodParts > beforeParts) or (not beefPrompt.Enabled) then
-                            gotBeef = true
-                            break
-                        end
-                    end
-
-                    if gotBeef then
-                        KitchenData.HoldingCooked = false
-                        KitchenData.State = inspectHeldPlate().hasPotato and "COOK_FOOD" or "PICKUP_POTATO"
-                    else
-                        -- Kutu boşaldıysa diğer Beef kutusuna geç
-                        KitchenData.EmptyCrateCooldowns[beefPrompt] = os.clock() + 12
-                    end
-                    return true
-                end
-            end
-        end
-
-    -- ADIM 3: PICKUP POTATOES (Üzerinde Potatoes yazan 6 kutudan birine gider ve alır)
-    elseif KitchenData.State == "PICKUP_POTATO" then
-        if plate.hasPlate and plate.hasPotato then
-            KitchenData.State = plate.hasBeef and "COOK_FOOD" or "PICKUP_BEEF"
-            return true
-        end
-
-        local potatoPrompt, potatoCount = scanKitchenCrates(CONFIG.KitchenPotatoKeywords)
-        if not potatoPrompt or potatoCount == 0 then
-            KitchenData.State = "CHECK_KITCHEN"
-            return false
-        end
-
-        local potatoPos = getPromptPos(potatoPrompt)
-        if potatoPos then
-            updateUIStatus("3. Adım: Potatoes kutusuna gidiliyor (PickUp Potatoes)...")
-            if moveToPosition(potatoPos, 0.75) then
-                local _, rPart, _ = getCharacterParts()
-                if rPart then
-                    local beforeParts = inspectHeldPlate().foodParts
-                    firePrompt(potatoPrompt, rPart, potatoPos, false)
-
-                    local gotPotato = false
-                    local t0 = os.clock()
-                    while os.clock() - t0 < 1.0 do
-                        task.wait(0.1)
-                        local nowPlate = inspectHeldPlate()
-                        if nowPlate.hasPotato or (nowPlate.hasPlate and nowPlate.foodParts > beforeParts) or (not potatoPrompt.Enabled) then
-                            gotPotato = true
-                            break
-                        end
-                    end
-
-                    if gotPotato then
-                        KitchenData.HoldingCooked = false
-                        KitchenData.State = inspectHeldPlate().hasBeef and "COOK_FOOD" or "PICKUP_BEEF"
-                    else
-                        -- Kutu boşaldıysa diğer Potatoes kutusuna geç
-                        KitchenData.EmptyCrateCooldowns[potatoPrompt] = os.clock() + 12
-                    end
-                    return true
-                end
-            end
-        end
-
-    -- ADIM 4: COOK FOOD (6 farklı ocak pişirme alanından boş olana gider ve pişirir)
-    elseif KitchenData.State == "COOK_FOOD" then
-        if not plate.hasPlate then
-            KitchenData.State = "CHECK_KITCHEN"
-            return true
-        end
-        if not plate.hasBeef then
-            KitchenData.State = "PICKUP_BEEF"
-            return true
-        end
-        if not plate.hasPotato then
-            KitchenData.State = "PICKUP_POTATO"
-            return true
-        end
-
-        local stovePrompt, emptyStoves = scanKitchenStoves()
-        if not stovePrompt or emptyStoves == 0 then
-            updateUIStatus("Tüm ocaklar dolu, boş yer bekleniyor...")
-            task.wait(0.8)
-            return false
-        end
-
-        local stovePos = getPromptPos(stovePrompt)
-        if stovePos then
-            updateUIStatus("4. Adım: Ocağa gidiliyor (Cook Food)...")
-            if moveToPosition(stovePos, 0.75) then
-                local _, rPart, _ = getCharacterParts()
-                if rPart then
-                    firePrompt(stovePrompt, rPart, stovePos, false)
-                    local t0 = os.clock()
-                    while os.clock() - t0 < 1.0 do
-                        task.wait(0.1)
-                        if not inspectHeldPlate().hasPlate then
-                            break
-                        end
-                    end
-                    KitchenData.State = "CHECK_KITCHEN"
-                    return true
-                end
-            end
-        end
-
-    -- ADIM 5: TAKE FOOD (Yeşil tikli pişen yemeğe gider ve alır; Take Food etkileşimi o an gider)
-    elseif KitchenData.State == "TAKE_FOOD" then
-        if plate.hasPlate then
-            KitchenData.HoldingCooked = true
-            KitchenData.State = "STORE_FOOD"
-            return true
-        end
-
-        local readyPrompt = findCookedFoodWithGreenTick()
-        if not readyPrompt then
-            KitchenData.State = "CHECK_KITCHEN"
-            return false
-        end
-
-        local readyPos = getPromptPos(readyPrompt)
-        if readyPos then
-            updateUIStatus("5. Adım: Pişen yemeğe gidiliyor (Take Food)...")
-            if moveToPosition(readyPos, 0.75) then
-                local _, rPart, _ = getCharacterParts()
-                if rPart then
-                    firePrompt(readyPrompt, rPart, readyPos, false)
-                    local t0 = os.clock()
-                    while os.clock() - t0 < 1.0 do
-                        task.wait(0.1)
-                        if inspectHeldPlate().hasPlate or (not readyPrompt.Parent) or (not readyPrompt.Enabled) then
-                            break
-                        end
-                    end
-                    if inspectHeldPlate().hasPlate then
-                        KitchenData.HoldingCooked = true
-                        KitchenData.State = "STORE_FOOD"
-                    else
-                        KitchenData.State = "CHECK_KITCHEN"
-                    end
-                    return true
-                end
-            end
-        end
-
-    -- ADIM 6: STORE FOOD (Depo alanına gider ve pişen yemeği bırakır)
-    elseif KitchenData.State == "STORE_FOOD" then
-        if not plate.hasPlate then
-            KitchenData.HoldingCooked = false
-            KitchenData.State = "CHECK_KITCHEN"
-            return true
-        end
-
-        local storePrompt = getPrompt(CONFIG.KitchenStoreKeywords, CONFIG.KitchenBlacklist, false)
-        if not storePrompt then
-            updateUIStatus("6. Adım: Store Food noktası bekleniyor...")
-            task.wait(0.6)
-            return false
-        end
-
-        local storePos = getPromptPos(storePrompt)
-        if storePos then
-            updateUIStatus("6. Adım: Depoya gidiliyor (Store Food)...")
-            if moveToPosition(storePos, 0.75) then
-                local _, rPart, _ = getCharacterParts()
-                if rPart then
-                    firePrompt(storePrompt, rPart, storePos, false)
-                    local t0 = os.clock()
-                    while os.clock() - t0 < 1.0 do
-                        task.wait(0.1)
-                        if not inspectHeldPlate().hasPlate then
-                            break
-                        end
-                    end
-                    if not inspectHeldPlate().hasPlate then
-                        KitchenData.HoldingCooked = false
-                        KitchenData.State = "CHECK_KITCHEN"
-                    end
-                    return true
-                end
-            end
         end
     end
 
-    task.wait(0.35)
+    local readyFood = getPrompt(CONFIG.KitchenReadyKeywords, CONFIG.KitchenBlacklist, false)
+    if isPromptValid(readyFood) then
+        if isPromptValid(store) then
+            if smartInteract(readyFood, "Zeka: Hazır Yemek Alınıyor...", true, 0.35) then
+                KitchenAI.HasReadyFood = true
+
+                -- Depoyu taze doğrula, kaybolduysa yeniden tara
+                if not isPromptValid(store) then
+                    store = getPrompt(CONFIG.KitchenStoreKeywords, CONFIG.KitchenBlacklist, false)
+                end
+
+                if isPromptValid(store) and smartInteract(store, "Zeka: Yemek Depolanıyor...", false, 0.3) then
+                    KitchenAI.HasReadyFood = false
+                    return true
+                end
+            end
+            return false
+        else
+            setKitchenStatus("Zeka: Hazır yemek var fakat depo dolu/uygun değil!")
+            -- Depo dolu olsa bile boş ocak varsa pişirmeye devam etmek için aşağı inebilir
+        end
+    end
+
+    -- ==========================================
+    -- 2. ÖNCELİK: MALZEME TOPLA VE PİŞİR
+    -- ==========================================
+    local stove = getPrompt(CONFIG.KitchenCookKeywords, CONFIG.KitchenBlacklist, false)
+
+    -- İki malzeme de zaten elimizdeyse direkt boş ocağa git
+    if KitchenAI.HasBeef and KitchenAI.HasPotato then
+        if isPromptValid(stove) then
+            if smartInteract(stove, "Zeka: Eldeki Malzemeler Ocağa Koyuluyor...", true, 0.45) then
+                KitchenAI.HasBeef = false
+                KitchenAI.HasPotato = false
+                return true
+            end
+        else
+            setKitchenStatus("Zeka: Malzemeler hazır, boş ocak bekleniyor...")
+        end
+        return false
+    end
+
+    local beef = getPrompt(CONFIG.KitchenBeefKeywords, CONFIG.KitchenBlacklist, false)
+    local potato = getPrompt(CONFIG.KitchenPotatoKeywords, CONFIG.KitchenBlacklist, false)
+
+    if isPromptValid(stove) and (KitchenAI.HasBeef or isPromptValid(beef)) and (KitchenAI.HasPotato or isPromptValid(potato)) then
+        local stovePos = getPromptPos(stove)
+        if not stovePos then return false end
+
+        -- Eksik malzemeleri belirle ve en kısa rotayı çıkar
+        local tasks = {}
+        if not KitchenAI.HasBeef and not KitchenAI.HasPotato then
+            tasks = getOptimalIngredientOrder(myRoot.Position, beef, potato, stovePos) or {}
+        elseif not KitchenAI.HasBeef then
+            table.insert(tasks, { prompt = beef, flag = "HasBeef", label = "Zeka: Eksik Et Alınıyor..." })
+        elseif not KitchenAI.HasPotato then
+            table.insert(tasks, { prompt = potato, flag = "HasPotato", label = "Zeka: Eksik Patates Alınıyor..." })
+        end
+
+        -- Malzemeleri sırayla topla; biri başarısız olursa ocağa boş gitme
+        for _, item in ipairs(tasks) do
+            if not smartInteract(item.prompt, item.label, false, 0.25) then
+                return false
+            end
+            KitchenAI[item.flag] = true
+        end
+
+        -- Malzeme toplarken ocağı başka biri kaptıysa anında yeni boş ocak bul
+        if not isPromptValid(stove) then
+            stove = getPrompt(CONFIG.KitchenCookKeywords, CONFIG.KitchenBlacklist, false)
+        end
+
+        if isPromptValid(stove) then
+            if smartInteract(stove, "Zeka: Ocağa Koyuluyor...", true, 0.45) then
+                KitchenAI.HasBeef = false
+                KitchenAI.HasPotato = false
+                return true
+            end
+        else
+            setKitchenStatus("Zeka: Hedef ocak doldu, yeni boş ocak bekleniyor...")
+        end
+        return false
+    end
+
+    -- ==========================================
+    -- 3. DURUM: AKILLI BEKLEME RAPORLAMASI (BLOKLAMADAN)
+    -- ==========================================
+    if not isPromptValid(beef) and not isPromptValid(potato) then
+        setKitchenStatus("Zeka: Et ve Patates kalmadı, yenilenmesi bekleniyor...")
+    elseif not isPromptValid(beef) then
+        setKitchenStatus("Zeka: Et kalmadı, bekleniyor...")
+    elseif not isPromptValid(potato) then
+        setKitchenStatus("Zeka: Patates kalmadı, bekleniyor...")
+    elseif not isPromptValid(stove) then
+        setKitchenStatus("Zeka: Tüm ocaklar dolu, yemeklerin pişmesi bekleniyor...")
+    else
+        setKitchenStatus("Zeka: Yeni mutfak eylemi bekleniyor...")
+    end
+
+    -- Ana döngüyü kilitlememek için uzun task.wait(1) kaldırıldı
     return false
 end
+
 
 -- ==========================================
 -- ANA DÖNGÜ
@@ -1352,9 +1038,6 @@ end)
 KitchenBtn.Activated:Connect(function()
     genv.AutoKitchen = not genv.AutoKitchen
     if genv.AutoKitchen then 
-        KitchenData.State = "CHECK_KITCHEN"
-        KitchenData.HoldingCooked = false
-        table.clear(KitchenData.EmptyCrateCooldowns)
         KitchenBtn.BackgroundColor3 = Color3.fromRGB(46, 170, 95)
         KitchenBtn.Text = "4. KITCHEN OTO-FARM (ZEKİ YAPAY ZEKA): AÇIK"
         triggerLoop()
