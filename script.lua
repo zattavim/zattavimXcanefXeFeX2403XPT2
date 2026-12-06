@@ -74,6 +74,7 @@ local CoffinData = { State = "PICKUP" }
 local KitchenData = {
     HasBeef = false,
     HasPotato = false,
+    IsCooked = false,
     HoldingState = nil, -- "UNCOOKED", "COOKED" veya nil
     CookAttempts = 0,
     LastStepTime = 0,
@@ -701,11 +702,12 @@ local function checkAndBurnCoffins()
 end
 
 -- ==========================================
--- GÖREV 4: AKILLI KITCHEN (6 KUTU GÖRÜŞ AI + ZORUNLU BİFTEK/PATATES)
+-- GÖREV 4: AKILLI KITCHEN (6 KUTU GÖRÜŞ AI + ZORUNLU BİFTEK/PATATES + COOK KİLİDİ)
 -- ==========================================
 local function resetKitchenState()
     KitchenData.HasBeef = false
     KitchenData.HasPotato = false
+    KitchenData.IsCooked = false
     KitchenData.HoldingState = nil
     KitchenData.CookAttempts = 0
     KitchenData.LastStepTime = os.clock()
@@ -846,7 +848,7 @@ local function findBestKitchenCrate(includeKws, excludeKws)
     return bestPrompt, bestCrateKey
 end
 
--- Karakterin elinde tabak/yemek olup olmadığını ve hangi malzemelerin GÖRÜNÜR olduğunu belirler
+-- Karakterin elinde tabak/yemek olup olmadığını ve pişmiş mi pişmemiş mi olduğunu belirler
 local function getHeldKitchenState()
     local char = LocalPlayer.Character
     if not char then return nil end
@@ -882,7 +884,6 @@ local function getHeldKitchenState()
         return nil
     end
 
-    -- Sadece GÖRÜNÜR (Transparency < 0.9) parçaların isimlerini kontrol et (gizli parçalar yanlış tetikleme yapmasın)
     local combinedText = string.lower(heldObj.Name)
     for _, desc in ipairs(heldObj:GetDescendants()) do
         if not desc:IsA("BasePart") or desc.Transparency < 0.9 then
@@ -897,38 +898,22 @@ local function getHeldKitchenState()
         KitchenData.HasPotato = true
     end
 
-    local isRawKeyword = string.find(combinedText, "raw", 1, true) or string.find(combinedText, "uncooked", 1, true)
-    if not isRawKeyword then
-        if string.find(combinedText, "cooked", 1, true)
-            or string.find(combinedText, "ready", 1, true)
-            or string.find(combinedText, "meal", 1, true)
-            or string.find(combinedText, "dish", 1, true)
-            or string.find(combinedText, "hazır", 1, true)
-            or string.find(combinedText, "pişmiş", 1, true) then
-            KitchenData.HoldingState = "COOKED"
-            return "COOKED"
-        end
-    end
+    -- Yalnızca Take Food'dan alındıysa veya nesnede açıkça "cooked" / "pişmiş" yazıyorsa COOKED kabul et
+    local isUncookedWord = string.find(combinedText, "uncooked", 1, true) or string.find(combinedText, "raw", 1, true)
+    local hasExplicitCookedWord = (not isUncookedWord) and (
+        string.find(combinedText, "cooked", 1, true)
+        or string.find(combinedText, "pişmiş", 1, true)
+    )
 
-    if isRawKeyword
-        or string.find(combinedText, "beef", 1, true)
-        or string.find(combinedText, "meat", 1, true)
-        or string.find(combinedText, "potato", 1, true)
-        or string.find(combinedText, "ingredient", 1, true) then
-        KitchenData.HoldingState = "UNCOOKED"
-        return "UNCOOKED"
-    end
-
-    if KitchenData.HoldingState == "COOKED" then
+    if KitchenData.IsCooked or (hasExplicitCookedWord and not KitchenData.HasBeef and not KitchenData.HasPotato) then
+        KitchenData.IsCooked = true
+        KitchenData.HoldingState = "COOKED"
         return "COOKED"
     end
-    if KitchenData.HoldingState == "UNCOOKED" or KitchenData.HasBeef or KitchenData.HasPotato then
-        KitchenData.HoldingState = "UNCOOKED"
-        return "UNCOOKED"
-    end
 
-    KitchenData.HoldingState = "COOKED"
-    return "COOKED"
+    -- Diğer tüm durumlarda (Beef + Potatoes birleşip "Dish"/"Meal"/"Plate" olsa bile) UNCOOKED olarak kalır -> Cook Food'a gider!
+    KitchenData.HoldingState = "UNCOOKED"
+    return "UNCOOKED"
 end
 
 -- Belirtilen kutudan malzemeyi alır ve karakter/kutu değişimiyle kesin doğrular
@@ -960,11 +945,11 @@ local function takeFromCrateVerified(prompt, crateKey, label, isBeef)
                 else
                     KitchenData.HasPotato = true
                 end
+                KitchenData.IsCooked = false
                 KitchenData.HoldingState = "UNCOOKED"
                 KitchenData.LastStepTime = os.clock()
                 return true
             else
-                -- Kutu boşaldıysa takılı kalma, bir sonraki dolu kutuya geç
                 markCrateEmpty(crateKey, 16)
                 return false
             end
@@ -980,8 +965,8 @@ local function checkAndKitchenFarm()
 
     local heldState = getHeldKitchenState()
 
-    -- ÖNCELİK 1: Elde PİŞMİŞ tabak varsa -> Doğrudan Store Food yap
-    if heldState == "COOKED" then
+    -- ÖNCELİK 1: Yalnızca gerçekten PİŞMİŞ (Take Food ile alınmış) tabak varsa -> Store Food yap
+    if heldState == "COOKED" and KitchenData.IsCooked then
         local store = getPrompt(CONFIG.KitchenStoreKeywords, CONFIG.KitchenBlacklist, false)
         if store then
             local storePos = getPromptPos(store)
@@ -1005,8 +990,8 @@ local function checkAndKitchenFarm()
         return false
     end
 
-    -- ÖNCELİK 2: Elde PİŞMEMİŞ tabak/malzeme varsa -> İkisi de tamamlanmadan ocağa GİTME!
-    if heldState == "UNCOOKED" then
+    -- ÖNCELİK 2: Elde PİŞMEMİŞ tabak/malzeme varsa -> ASLA Store Food yapma, eksikleri tamamla ve Cook Food'a git!
+    if heldState == "UNCOOKED" or KitchenData.HasBeef or KitchenData.HasPotato then
         -- Patates alındıysa ve Biftek henüz alınmadıysa -> Bifteği almak ZORUNLU!
         if not KitchenData.HasBeef then
             local beefPrompt, beefCrate = findBestKitchenCrate(CONFIG.KitchenBeefKeywords, CONFIG.KitchenBlacklist)
@@ -1082,6 +1067,7 @@ local function checkAndKitchenFarm()
                 local _, rPart, _ = getCharacterParts()
                 if rPart then
                     firePrompt(readyFood, rPart, readyPos, false)
+                    KitchenData.IsCooked = true
                     KitchenData.HoldingState = "COOKED"
                 end
                 task.wait(0.3)
