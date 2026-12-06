@@ -76,6 +76,8 @@ local KitchenData = {
     HasPotato = false,
     IsCooked = false,
     HoldingState = nil, -- "UNCOOKED", "COOKED" veya nil
+    BeefMissCount = 0,
+    PotatoMissCount = 0,
     CookAttempts = 0,
     LastStepTime = 0,
     EmptyCrateCooldowns = {}
@@ -323,7 +325,6 @@ end
 local function isInCoffinRoom(rootPart)
     if not rootPart then return false end
     
-    -- 300'den 75'e düşürüldü. Ayrıca aynı katta(Y ekseni) olup olmadığı kontrolü eklendi.
     local maxDistance = 75
     local maxYDiff = 20
     
@@ -511,9 +512,7 @@ local function checkAndExecuteTargets()
             local tRoot = targetChar:FindFirstChild("HumanoidRootPart") or targetChar:FindFirstChild("Head")
             if not tRoot then return false end
 
-            -- 1. Hitbox'ı aşırı büyütme (7 birim mesafede içine girmemek için max 4-5 yap)
-            
-           local origSize = tRoot.Size
+            local origSize = tRoot.Size
             local origTrans = tRoot.Transparency
             local origCamType = Camera and Camera.CameraType or Enum.CameraType.Custom
             local origMouseBehavior = UserInputService.MouseBehavior
@@ -521,7 +520,6 @@ local function checkAndExecuteTargets()
             pcall(function()
                 tRoot.Size = Vector3.new(4, 4, 4)
                 tRoot.Transparency = 1
-                -- Oyunun kamerasını devre dışı bırak ve fareyi ekranın tam ortasına kilitle
                 if Camera then Camera.CameraType = Enum.CameraType.Scriptable end
                 UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
             end)
@@ -539,14 +537,12 @@ local function checkAndExecuteTargets()
                     standPos = Vector3.new(standPos.X, aimPos.Y, standPos.Z)
                     
                     pcall(function()
-                        -- Fareyi her karede ortada tut (oyun sıfırlarsa diye)
                         UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
 
                         local lookCFrame = CFrame.lookAt(standPos, aimPos)
                         rootPart.CFrame = lookCFrame
                         
                         if Camera then
-                            -- Kamerayı karakterin hemen arkasına/üstüne koy ve tam hedefe baktır
                             local camOffset = lookCFrame * CFrame.new(0, 1.5, 4)
                             Camera.CFrame = CFrame.lookAt(camOffset.Position, aimPos)
                         end
@@ -554,14 +550,12 @@ local function checkAndExecuteTargets()
                 end
             end)
 
-            -- Karakterin ve kameranın hedefe oturması için 1 kare bekle, sonra ateş et
             RunService.RenderStepped:Wait()
             pcall(function() weapon:Activate() end)
             
             while targetChar and targetChar:FindFirstChild("Humanoid") and targetChar.Humanoid.Health > 0 and genv.AutoGuardExecute do
                 if os.clock() - execStartTime > 5 then break end 
                 IsMoving = true
-                -- Yarı otomatik silahlarda tek sefer Activate yetmeyebilir, döngüde tetikle
                 pcall(function() weapon:Activate() end)
                 task.wait(0.05) 
                 executed = true
@@ -570,7 +564,6 @@ local function checkAndExecuteTargets()
             if aimConn then aimConn:Disconnect() end
             if humanoid then humanoid.AutoRotate = true end
             
-            -- Her şeyi eski haline döndür
             pcall(function()
                 if Camera then Camera.CameraType = origCamType end
                 UserInputService.MouseBehavior = origMouseBehavior
@@ -702,13 +695,15 @@ local function checkAndBurnCoffins()
 end
 
 -- ==========================================
--- GÖREV 4: AKILLI KITCHEN (6 KUTU GÖRÜŞ AI + ZORUNLU BİFTEK/PATATES + COOK KİLİDİ)
+-- GÖREV 4: AKILLI KITCHEN (TAM EL & KUTU ALGILAMA AI)
 -- ==========================================
 local function resetKitchenState()
     KitchenData.HasBeef = false
     KitchenData.HasPotato = false
     KitchenData.IsCooked = false
     KitchenData.HoldingState = nil
+    KitchenData.BeefMissCount = 0
+    KitchenData.PotatoMissCount = 0
     KitchenData.CookAttempts = 0
     KitchenData.LastStepTime = os.clock()
 end
@@ -722,23 +717,79 @@ end
 
 local function markCrateEmpty(crateKey, duration)
     if crateKey then
-        KitchenData.EmptyCrateCooldowns[crateKey] = os.clock() + (duration or 16)
+        KitchenData.EmptyCrateCooldowns[crateKey] = os.clock() + (duration or 14)
     end
 end
 
--- Karakter üzerindeki görünür (Transparency < 0.9) parça sayısını ölçer
-local function getCharacterVisibleCount()
+local function isWeaponName(name)
+    local lowerName = string.lower(name or "")
+    for _, w in ipairs(CONFIG.WeaponNames) do
+        if string.find(lowerName, w, 1, true) then return true end
+    end
+    return false
+end
+
+local function isIgnoredCharInstance(inst)
+    if not inst then return true end
+    if STANDARD_CHAR_PARTS[inst.Name] then return true end
+    if inst:IsA("Script") or inst:IsA("LocalScript") or inst:IsA("ModuleScript") then return true end
+    if inst:IsA("Accessory") or inst:IsA("Shirt") or inst:IsA("Pants") or inst:IsA("ShirtGraphic") then return true end
+    if inst:IsA("BodyColors") or inst:IsA("ForceField") or inst:IsA("Highlight") or inst:IsA("Animator") then return true end
+    if inst:IsA("Motor6D") or inst:IsA("Attachment") or inst:IsA("WrapTarget") or inst:IsA("WrapLayer") then return true end
+    if isWeaponName(inst.Name) then return true end
+    return false
+end
+
+-- Karakterin doğrudan altında, el uzuvlarında (RightHand/LeftHand/Arm) veya Weld ile bağlı tabak/yemek nesnesini bulur
+local function findHeldKitchenObject()
     local char = LocalPlayer.Character
-    if not char then return 0 end
-    local count = 0
-    for _, desc in ipairs(char:GetDescendants()) do
-        if desc:IsA("BasePart") and desc.Transparency < 0.9 then
-            count = count + 1
-        elseif desc:IsA("Tool") or desc:IsA("Model") then
-            count = count + 1
+    if not char then return nil, 0 end
+
+    -- 1. Karakterin doğrudan altındaki nesneleri kontrol et
+    for _, child in ipairs(char:GetChildren()) do
+        if not isIgnoredCharInstance(child) and (child:IsA("Tool") or child:IsA("Model") or child:IsA("BasePart")) then
+            local partCount = 1
+            for _, d in ipairs(child:GetDescendants()) do
+                if d:IsA("BasePart") then partCount = partCount + 1 end
+            end
+            return child, partCount
         end
     end
-    return count
+
+    -- 2. El ve kol uzuvlarının içindeki veya Weld ile bağlı nesneleri kontrol et
+    local handLimbs = {"RightHand", "LeftHand", "Right Arm", "Left Arm", "RightLowerArm", "LeftLowerArm"}
+    for _, limbName in ipairs(handLimbs) do
+        local limb = char:FindFirstChild(limbName)
+        if limb then
+            for _, child in ipairs(limb:GetChildren()) do
+                if not isIgnoredCharInstance(child) and (child:IsA("Tool") or child:IsA("Model") or child:IsA("BasePart")) then
+                    local partCount = 1
+                    for _, d in ipairs(child:GetDescendants()) do
+                        if d:IsA("BasePart") then partCount = partCount + 1 end
+                    end
+                    return child, partCount
+                end
+            end
+            for _, joint in ipairs(limb:GetChildren()) do
+                if joint:IsA("Weld") or joint:IsA("WeldConstraint") or joint:IsA("Motor6D") then
+                    local other = (joint.Part0 == limb) and joint.Part1 or joint.Part0
+                    if other and not isIgnoredCharInstance(other) and not other:FindFirstAncestorWhichIsA("Accessory") then
+                        local targetObj = other
+                        if other.Parent and other.Parent:IsA("Model") and other.Parent ~= char and other.Parent ~= Workspace then
+                            targetObj = other.Parent
+                        end
+                        local partCount = 1
+                        for _, d in ipairs(targetObj:GetDescendants()) do
+                            if d:IsA("BasePart") then partCount = partCount + 1 end
+                        end
+                        return targetObj, partCount
+                    end
+                end
+            end
+        end
+    end
+
+    return nil, 0
 end
 
 -- Kutunun üzerindeki BillboardGui/SurfaceGui yazılarını ve içindeki görünür gıda sayısını okur
@@ -848,47 +899,20 @@ local function findBestKitchenCrate(includeKws, excludeKws)
     return bestPrompt, bestCrateKey
 end
 
--- Karakterin elinde tabak/yemek olup olmadığını ve pişmiş mi pişmemiş mi olduğunu belirler
+-- Karakterin elinde tabak/yemek olup olmadığını ve durumunu ("UNCOOKED", "COOKED", nil) netleştirir
 local function getHeldKitchenState()
-    local char = LocalPlayer.Character
-    if not char then return nil end
-
-    local heldObj = nil
-    for _, child in ipairs(char:GetChildren()) do
-        if not STANDARD_CHAR_PARTS[child.Name]
-            and not child:IsA("Script")
-            and not child:IsA("LocalScript")
-            and not child:IsA("Accessory")
-            and not child:IsA("Shirt")
-            and not child:IsA("Pants")
-            and not child:IsA("ShirtGraphic")
-            and not child:IsA("BodyColors")
-            and not child:IsA("ForceField")
-            and not child:IsA("Highlight") then
-
-            local isWeapon = false
-            local lowerName = string.lower(child.Name)
-            for _, w in ipairs(CONFIG.WeaponNames) do
-                if string.find(lowerName, w, 1, true) then isWeapon = true; break end
-            end
-
-            if not isWeapon and (child:IsA("Tool") or child:IsA("Model") or child:IsA("BasePart")) then
-                heldObj = child
-                break
-            end
-        end
-    end
+    local heldObj, _ = findHeldKitchenObject()
 
     if not heldObj then
         KitchenData.HoldingState = nil
+        KitchenData.IsCooked = false
         return nil
     end
 
+    -- Nesne ve tüm alt parçalarının isimlerini kontrol et
     local combinedText = string.lower(heldObj.Name)
     for _, desc in ipairs(heldObj:GetDescendants()) do
-        if not desc:IsA("BasePart") or desc.Transparency < 0.9 then
-            combinedText = combinedText .. " " .. string.lower(desc.Name)
-        end
+        combinedText = combinedText .. " " .. string.lower(desc.Name)
     end
 
     if string.find(combinedText, "beef", 1, true) or string.find(combinedText, "meat", 1, true) then
@@ -898,7 +922,7 @@ local function getHeldKitchenState()
         KitchenData.HasPotato = true
     end
 
-    -- Yalnızca Take Food'dan alındıysa veya nesnede açıkça "cooked" / "pişmiş" yazıyorsa COOKED kabul et
+    -- Yalnızca Take Food ile alındıysa veya açıkça "cooked" / "pişmiş" yazıyorsa COOKED kabul et
     local isUncookedWord = string.find(combinedText, "uncooked", 1, true) or string.find(combinedText, "raw", 1, true)
     local hasExplicitCookedWord = (not isUncookedWord) and (
         string.find(combinedText, "cooked", 1, true)
@@ -911,12 +935,12 @@ local function getHeldKitchenState()
         return "COOKED"
     end
 
-    -- Diğer tüm durumlarda (Beef + Potatoes birleşip "Dish"/"Meal"/"Plate" olsa bile) UNCOOKED olarak kalır -> Cook Food'a gider!
+    -- Diğer tüm durumlarda eldeki tabak PİŞMEMİŞTİR -> Store Food'a gitmesi yasak!
     KitchenData.HoldingState = "UNCOOKED"
     return "UNCOOKED"
 end
 
--- Belirtilen kutudan malzemeyi alır ve karakter/kutu değişimiyle kesin doğrular
+-- Kutudan malzemeyi alır; sahte Attribute sinyallerine kanmadan sadece gerçek nesne/kutu değişimiyle doğrular
 local function takeFromCrateVerified(prompt, crateKey, label, isBeef)
     local pos = getPromptPos(prompt)
     if not pos then return false end
@@ -925,32 +949,65 @@ local function takeFromCrateVerified(prompt, crateKey, label, isBeef)
     if moveToPosition(pos, 0.6) then
         local _, rPart, _ = getCharacterParts()
         if rPart then
-            local charVisBefore = getCharacterVisibleCount()
+            local heldBefore, partsBefore = findHeldKitchenObject()
             local _, _, crateVisBefore, _ = inspectCrateContainer(prompt)
 
-            firePrompt(prompt, rPart, pos, false)
-            task.wait(0.35)
+            local fired = firePrompt(prompt, rPart, pos, false)
+            if not fired then return false end
 
-            getHeldKitchenState()
-            local charVisAfter = getCharacterVisibleCount()
-            local _, _, crateVisAfter, _ = inspectCrateContainer(prompt)
+            local gotItem = false
+            local pollStart = os.clock()
+            while os.clock() - pollStart < 1.1 do
+                task.wait(0.1)
+                getHeldKitchenState()
+                local heldAfter, partsAfter = findHeldKitchenObject()
+                local _, _, crateVisAfter, _ = inspectCrateContainer(prompt)
 
-            local gotByFlag = isBeef and KitchenData.HasBeef or KitchenData.HasPotato
-            local gotByChar = charVisAfter > charVisBefore
-            local gotByCrate = (crateVisBefore > 0 and crateVisAfter < crateVisBefore) or (not prompt.Parent) or (not prompt.Enabled)
+                local gotByFlag = isBeef and KitchenData.HasBeef or KitchenData.HasPotato
+                local gotByHandObj = (heldBefore == nil and heldAfter ~= nil) or (partsAfter > partsBefore)
+                local gotByCrate = (crateVisBefore > 0 and crateVisAfter < crateVisBefore) or (not prompt.Parent) or (not prompt.Enabled)
 
-            if gotByFlag or gotByChar or gotByCrate then
+                if gotByFlag or gotByHandObj or gotByCrate then
+                    gotItem = true
+                    break
+                end
+            end
+
+            if gotItem then
                 if isBeef then
                     KitchenData.HasBeef = true
+                    KitchenData.BeefMissCount = 0
                 else
                     KitchenData.HasPotato = true
+                    KitchenData.PotatoMissCount = 0
                 end
                 KitchenData.IsCooked = false
                 KitchenData.HoldingState = "UNCOOKED"
                 KitchenData.LastStepTime = os.clock()
                 return true
             else
-                markCrateEmpty(crateKey, 16)
+                markCrateEmpty(crateKey, 14)
+                -- Elimizde zaten tabak varken kutu ikinci kez vermiyorsa (malzeme zaten tabaktaysa) kilidi aç ve ilerle
+                local currentHeld, _ = findHeldKitchenObject()
+                if currentHeld ~= nil and not KitchenData.IsCooked then
+                    if isBeef then
+                        KitchenData.BeefMissCount = KitchenData.BeefMissCount + 1
+                        if KitchenData.BeefMissCount >= 2 then
+                            KitchenData.HasBeef = true
+                            KitchenData.BeefMissCount = 0
+                            KitchenData.LastStepTime = os.clock()
+                            return true
+                        end
+                    else
+                        KitchenData.PotatoMissCount = KitchenData.PotatoMissCount + 1
+                        if KitchenData.PotatoMissCount >= 2 then
+                            KitchenData.HasPotato = true
+                            KitchenData.PotatoMissCount = 0
+                            KitchenData.LastStepTime = os.clock()
+                            return true
+                        end
+                    end
+                end
                 return false
             end
         end
@@ -964,8 +1021,9 @@ local function checkAndKitchenFarm()
     if not myRoot then return false end
 
     local heldState = getHeldKitchenState()
+    local heldObj, _ = findHeldKitchenObject()
 
-    -- ÖNCELİK 1: Yalnızca gerçekten PİŞMİŞ (Take Food ile alınmış) tabak varsa -> Store Food yap
+    -- ÖNCELİK 1: Yalnızca Take Food ile alınmış PİŞMİŞ tabak varsa -> Store Food yap
     if heldState == "COOKED" and KitchenData.IsCooked then
         local store = getPrompt(CONFIG.KitchenStoreKeywords, CONFIG.KitchenBlacklist, false)
         if store then
@@ -978,7 +1036,7 @@ local function checkAndKitchenFarm()
                         firePrompt(store, rPart, storePos, false)
                         task.wait(0.35)
                     end
-                    if not getHeldKitchenState() then
+                    if not findHeldKitchenObject() then
                         resetKitchenState()
                     end
                     return true
@@ -991,13 +1049,13 @@ local function checkAndKitchenFarm()
     end
 
     -- ÖNCELİK 2: Elde PİŞMEMİŞ tabak/malzeme varsa -> ASLA Store Food yapma, eksikleri tamamla ve Cook Food'a git!
-    if heldState == "UNCOOKED" or KitchenData.HasBeef or KitchenData.HasPotato then
+    if heldObj ~= nil or heldState == "UNCOOKED" or KitchenData.HasBeef or KitchenData.HasPotato then
         -- Patates alındıysa ve Biftek henüz alınmadıysa -> Bifteği almak ZORUNLU!
         if not KitchenData.HasBeef then
             local beefPrompt, beefCrate = findBestKitchenCrate(CONFIG.KitchenBeefKeywords, CONFIG.KitchenBlacklist)
             if not beefPrompt then
                 table.clear(KitchenData.EmptyCrateCooldowns)
-                updateUIStatus("Zeka: Patates alındı, dolu Biftek kutusu bekleniyor...")
+                updateUIStatus("Zeka: Dolu Biftek kutusu bekleniyor...")
                 task.wait(0.6)
                 return false
             end
@@ -1010,7 +1068,7 @@ local function checkAndKitchenFarm()
             local potatoPrompt, potatoCrate = findBestKitchenCrate(CONFIG.KitchenPotatoKeywords, CONFIG.KitchenBlacklist)
             if not potatoPrompt then
                 table.clear(KitchenData.EmptyCrateCooldowns)
-                updateUIStatus("Zeka: Biftek alındı, dolu Patates kutusu bekleniyor...")
+                updateUIStatus("Zeka: Dolu Patates kutusu bekleniyor...")
                 task.wait(0.6)
                 return false
             end
@@ -1034,7 +1092,7 @@ local function checkAndKitchenFarm()
                 if rPart then
                     firePrompt(activeStove, rPart, activeStovePos, false)
                     task.wait(0.45)
-                    if not getHeldKitchenState() or (not activeStove.Parent) or (not activeStove.Enabled) then
+                    if not findHeldKitchenObject() or (not activeStove.Parent) or (not activeStove.Enabled) then
                         resetKitchenState()
                     else
                         KitchenData.CookAttempts = KitchenData.CookAttempts + 1
@@ -1049,41 +1107,43 @@ local function checkAndKitchenFarm()
     end
 
     -- Uzun süre yarım kaldıysa sıfırla
-    if (KitchenData.HasBeef or KitchenData.HasPotato) and (os.clock() - KitchenData.LastStepTime > 18) then
+    if (KitchenData.HasBeef or KitchenData.HasPotato) and (os.clock() - KitchenData.LastStepTime > 20) then
         resetKitchenState()
     end
     
-    -- ÖNCELİK 3 (Eller Boş): Ocakta yeşil tik / Take Food varsa al ve Store Food yap
-    local readyFood = getPrompt(CONFIG.KitchenReadyKeywords, CONFIG.KitchenBlacklist, false)
-    local store = getPrompt(CONFIG.KitchenStoreKeywords, CONFIG.KitchenBlacklist, false)
-    
-    if readyFood and store then
-        local readyPos = getPromptPos(readyFood)
-        local storePos = getPromptPos(store)
+    -- ÖNCELİK 3 (SADECE ELLER TAMAMEN BOŞKEN): Ocakta yeşil tik / Take Food varsa al ve Store Food yap
+    if not findHeldKitchenObject() then
+        local readyFood = getPrompt(CONFIG.KitchenReadyKeywords, CONFIG.KitchenBlacklist, false)
+        local store = getPrompt(CONFIG.KitchenStoreKeywords, CONFIG.KitchenBlacklist, false)
+        
+        if readyFood and store then
+            local readyPos = getPromptPos(readyFood)
+            local storePos = getPromptPos(store)
 
-        if readyPos and storePos then
-            updateUIStatus("Zeka: Pişen Yemek Alınıyor (Take Food)...")
-            if moveToPosition(readyPos, 0.6) then
-                local _, rPart, _ = getCharacterParts()
-                if rPart then
-                    firePrompt(readyFood, rPart, readyPos, false)
-                    KitchenData.IsCooked = true
-                    KitchenData.HoldingState = "COOKED"
+            if readyPos and storePos then
+                updateUIStatus("Zeka: Pişen Yemek Alınıyor (Take Food)...")
+                if moveToPosition(readyPos, 0.6) then
+                    local _, rPart, _ = getCharacterParts()
+                    if rPart then
+                        firePrompt(readyFood, rPart, readyPos, false)
+                        KitchenData.IsCooked = true
+                        KitchenData.HoldingState = "COOKED"
+                    end
+                    task.wait(0.3)
                 end
-                task.wait(0.3)
-            end
-            
-            updateUIStatus("Zeka: Yemek Depolanıyor (Store Food)...")
-            if moveToPosition(storePos, 0.6) then
-                local _, rPart, _ = getCharacterParts()
-                if rPart then firePrompt(store, rPart, storePos, false) end
-                task.wait(0.3)
-            end
+                
+                updateUIStatus("Zeka: Yemek Depolanıyor (Store Food)...")
+                if moveToPosition(storePos, 0.6) then
+                    local _, rPart, _ = getCharacterParts()
+                    if rPart then firePrompt(store, rPart, storePos, false) end
+                    task.wait(0.3)
+                end
 
-            if not getHeldKitchenState() then
-                resetKitchenState()
+                if not findHeldKitchenObject() then
+                    resetKitchenState()
+                end
+                return true
             end
-            return true
         end
     end
 
@@ -1132,7 +1192,7 @@ local function checkAndKitchenFarm()
                 if rPart then
                     firePrompt(activeStove, rPart, activeStovePos, false)
                     task.wait(0.45)
-                    if not getHeldKitchenState() or (not activeStove.Parent) or (not activeStove.Enabled) then
+                    if not findHeldKitchenObject() or (not activeStove.Parent) or (not activeStove.Enabled) then
                         resetKitchenState()
                     else
                         KitchenData.CookAttempts = KitchenData.CookAttempts + 1
