@@ -1,6 +1,6 @@
 -- ==========================================
--- ROBLOX SQUID GAME X - KORUMA (GUARD) V40
--- (Hibrit Mutfak AI + Delta Envanter Algılama + Attachment Radarı)
+-- ROBLOX SQUID GAME X - KORUMA (GUARD) V43
+-- (Biftek Al -> Patates Al -> İkisiyle Ocağa Git + Akıllı AI)
 -- ==========================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 task.wait(1)
@@ -20,8 +20,8 @@ local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
 
 pcall(function()
     StarterGui:SetCore("SendNotification", {
-        Title = "Guard V40 Hibrit AI",
-        Text = "Mutfak tekli/çoklu taşıma AI ve Attachment radarı aktif edildi.",
+        Title = "Guard V43 AI Aktif",
+        Text = "Mutfak AI: Biftek Al -> Patates Al -> İkisiyle Ocağa Git aktif.",
         Duration = 5
     })
 end)
@@ -44,7 +44,7 @@ local CONFIG = {
     BurnKeywords = {"burn", "incinerator", "fire", "yak", "fırın", "interact", "furnace"},
     KitchenBeefKeywords = {"beef", "meat", "et", "steak", "raw beef"},
     KitchenPotatoKeywords = {"potato", "patates", "raw potato"},
-    KitchenCookKeywords = {"cook", "pişir", "stove", "oven", "grill", "pot", "pan", "add"},
+    KitchenCookKeywords = {"cook", "pişir", "stove", "oven", "grill", "pot", "pan"},
     KitchenStoreKeywords = {"store", "depo", "fridge", "tray", "drop", "serve", "deliver", "shelf"},
     KitchenReadyKeywords = {"cooked", "take food", "pick up food", "hazır", "meal", "dish", "plate"},
     
@@ -62,22 +62,22 @@ local CONFIG = {
     MaxFloorYDiff = 22
 }
 
--- Standart R6/R15 uzuv isimleri (Delta envanter taramasında hariç tutulur)
-local STANDARD_LIMBS = {
+local STANDARD_CHAR_PARTS = {
     Head = true, Torso = true, UpperTorso = true, LowerTorso = true,
     LeftArm = true, RightArm = true, LeftLeg = true, RightLeg = true,
     LeftUpperArm = true, RightUpperArm = true, LeftLowerArm = true, RightLowerArm = true,
     LeftHand = true, RightHand = true, LeftUpperLeg = true, RightUpperLeg = true,
     LeftLowerLeg = true, RightLowerLeg = true, LeftFoot = true, RightFoot = true,
-    HumanoidRootPart = true, Humanoid = true, Animate = true
+    HumanoidRootPart = true, Humanoid = true, Animate = true, ["Body Colors"] = true
 }
 
 local AI_State = {
     CoffinPhase = "PICKUP",
     CoffinLastChange = os.clock(),
-    KitchenLastAction = os.clock(),
-    LastPickedIngredient = nil, -- "BEEF" veya "POTATO"
-    CarriedIngredients = { BEEF = false, POTATO = false },
+    BaseWalkSpeed = 16,
+    -- Mutfak Adımları: GET_BEEF -> GET_POTATO -> GO_TO_STOVE -> WAIT_COOK -> TAKE_AND_STORE
+    KitchenStep = "GET_BEEF",
+    KitchenStepTime = os.clock(),
     PromptCooldowns = {}
 }
 
@@ -90,7 +90,7 @@ local IsMoving = false
 -- ARAYÜZ (GUI)
 -- ==========================================
 local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "SGX_Guard_V40_" .. tostring(math.random(100, 999))
+ScreenGui.Name = "SGX_Guard_V43_" .. tostring(math.random(100, 999))
 ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 ScreenGui.IgnoreGuiInset = true
@@ -111,7 +111,7 @@ local FloatingBtn = Instance.new("TextButton")
 FloatingBtn.Size = UDim2.new(0, 50, 0, 50)
 FloatingBtn.Position = UDim2.new(1, -60, 0.5, -25)
 FloatingBtn.BackgroundColor3 = Color3.fromRGB(30, 33, 42)
-FloatingBtn.Text = "GRD-40"
+FloatingBtn.Text = "GRD-43"
 FloatingBtn.TextColor3 = Color3.fromRGB(0, 255, 100)
 FloatingBtn.Font = Enum.Font.GothamBold
 FloatingBtn.TextSize = 12
@@ -159,7 +159,7 @@ local TitleLabel = Instance.new("TextLabel")
 TitleLabel.Size = UDim2.new(1, -75, 1, 0)
 TitleLabel.Position = UDim2.new(0, 12, 0, 0)
 TitleLabel.BackgroundTransparency = 1
-TitleLabel.Text = "SQUID GAME X | Koruma V40 AI"
+TitleLabel.Text = "SQUID GAME X | Koruma V43 AI"
 TitleLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
 TitleLabel.Font = Enum.Font.GothamBold
 TitleLabel.TextSize = 12
@@ -180,7 +180,7 @@ local StatusLabel = Instance.new("TextLabel")
 StatusLabel.Size = UDim2.new(1, -24, 0, 30)
 StatusLabel.Position = UDim2.new(0, 12, 0, 46)
 StatusLabel.BackgroundColor3 = Color3.fromRGB(28, 31, 40)
-StatusLabel.Text = " AI: V40 Bekliyor..."
+StatusLabel.Text = " AI: V43 Bekliyor..."
 StatusLabel.TextColor3 = Color3.fromRGB(255, 205, 85)
 StatusLabel.Font = Enum.Font.GothamBold
 StatusLabel.TextSize = 11
@@ -229,7 +229,7 @@ local KitchenBtn = Instance.new("TextButton")
 KitchenBtn.Size = UDim2.new(1, -24, 0, 36)
 KitchenBtn.Position = UDim2.new(0, 12, 0, 212)
 KitchenBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 60)
-KitchenBtn.Text = "4. KITCHEN OTO-FARM (HİBRİT AI): KAPALI"
+KitchenBtn.Text = "4. KITCHEN OTO-FARM (ZEKİ AI): KAPALI"
 KitchenBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 KitchenBtn.Font = Enum.Font.GothamBold
 KitchenBtn.TextSize = 10
@@ -248,14 +248,19 @@ ModeBtn.Parent = MainFrame
 Instance.new("UICorner", ModeBtn).CornerRadius = UDim.new(0, 8)
 
 -- ==========================================
--- YARDIMCI FONKSİYONLAR & DELTA ENVANTER AI
+-- YARDIMCI FONKSİYONLAR & DURUM DOĞRULAMA
 -- ==========================================
 local function getCharacterParts()
     local character = LocalPlayer.Character
     if not character then return nil, nil, nil end
     local rootPart = character:FindFirstChild("HumanoidRootPart")
     local humanoid = character:FindFirstChildOfClass("Humanoid")
-    if rootPart and humanoid and humanoid.Health > 0 then return character, rootPart, humanoid end
+    if rootPart and humanoid and humanoid.Health > 0 then
+        if humanoid.WalkSpeed >= 15 and humanoid.WalkSpeed <= 24 then
+            AI_State.BaseWalkSpeed = humanoid.WalkSpeed
+        end
+        return character, rootPart, humanoid
+    end
     return nil, nil, nil
 end
 
@@ -274,126 +279,46 @@ local function matchesKeywords(str, keywords)
     return false
 end
 
--- Karakter ve çantadaki tüm nesnelerin anlık haritasını çıkarır (Delta algılama için)
-local function takeCarrySnapshot()
-    local snap = {}
-    local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
-    if backpack then
-        for _, item in ipairs(backpack:GetChildren()) do
-            snap[item] = true
-        end
-    end
-    if LocalPlayer.Character then
-        for _, item in ipairs(LocalPlayer.Character:GetChildren()) do
-            if not STANDARD_LIMBS[item.Name] and not item:IsA("Script") and not item:IsA("LocalScript") then
-                snap[item] = true
-            end
-        end
-    end
-    return snap
-end
-
--- Etkileşim sonrası karaktere veya çantaya yeni bir nesne eklenip eklenmediğini kontrol eder
-local function hasNewCarriedObject(prevSnap)
-    local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
-    if backpack then
-        for _, item in ipairs(backpack:GetChildren()) do
-            if not prevSnap[item] then return true, item end
-        end
-    end
-    if LocalPlayer.Character then
-        for _, item in ipairs(LocalPlayer.Character:GetChildren()) do
-            if not prevSnap[item] and not STANDARD_LIMBS[item.Name] and not item:IsA("Script") and not item:IsA("LocalScript") then
-                return true, item
-            end
-        end
-    end
-    return false, nil
-end
-
--- Karakterin çantası, gövdesi (MeshPart/Part/Tool/Model) ve Attribute değerlerinde eşya arar
-local function findInventoryItem(keywords, blacklist)
-    local containers = {}
-    local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
-    if backpack then table.insert(containers, backpack) end
-    if LocalPlayer.Character then table.insert(containers, LocalPlayer.Character) end
-
-    for _, container in ipairs(containers) do
-        for _, item in ipairs(container:GetChildren()) do
-            if not STANDARD_LIMBS[item.Name] and not item:IsA("Script") and not item:IsA("LocalScript") then
-                local name = string.lower(item.Name)
-                local blocked = blacklist and matchesKeywords(name, blacklist)
-                if not blocked and matchesKeywords(name, keywords) then
-                    return item
-                end
-            end
-        end
-    end
-
-    -- Karakter veya Oyuncu Attribute kontrolü (Örn: Carrying = "Beef")
-    local targets = {LocalPlayer.Character, LocalPlayer}
-    for _, obj in ipairs(targets) do
-        if obj then
-            local ok, attrs = pcall(function() return obj:GetAttributes() end)
-            if ok and type(attrs) == "table" then
-                for k, v in pairs(attrs) do
-                    local combined = string.lower(tostring(k) .. " " .. tostring(v))
-                    if matchesKeywords(combined, keywords) and (v == true or (type(v) == "string" and v ~= "") or (type(v) == "number" and v > 0)) then
-                        return obj
-                    end
-                end
-            end
-        end
-    end
-
-    return nil
-end
-
--- Karakterin elinde silah dışında herhangi bir mutfak nesnesi/aracı var mı kontrol eder
-local function getAnyCarriedFoodObject()
-    local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
-    if backpack then
-        for _, item in ipairs(backpack:GetChildren()) do
-            if item:IsA("Tool") and not matchesKeywords(item.Name, CONFIG.WeaponNames) then
-                return item
-            end
-        end
-    end
-    if LocalPlayer.Character then
-        for _, item in ipairs(LocalPlayer.Character:GetChildren()) do
-            if item:IsA("Tool") and not matchesKeywords(item.Name, CONFIG.WeaponNames) then
-                return item
-            end
-            if (item:IsA("Model") or item:IsA("BasePart")) and not STANDARD_LIMBS[item.Name] then
-                if matchesKeywords(item.Name, {"beef", "potato", "meat", "food", "plate", "dish", "ingredient", "steak", "meal"}) then
-                    return item
-                end
-            end
-        end
-    end
-    return nil
-end
-
-local function equipSpecificItem(keywords, blacklist)
-    local _, _, humanoid = getCharacterParts()
-    local item = findInventoryItem(keywords, blacklist)
-    if item and item:IsA("Tool") and humanoid then
-        if item.Parent ~= LocalPlayer.Character then
-            pcall(function() humanoid:EquipTool(item) end)
+local function unequipWeaponIfHeld()
+    local char, _, humanoid = getCharacterParts()
+    if not char or not humanoid then return end
+    for _, child in ipairs(char:GetChildren()) do
+        if child:IsA("Tool") and matchesKeywords(child.Name, CONFIG.WeaponNames) then
+            pcall(function() humanoid:UnequipTools() end)
             task.wait(0.1)
+            break
         end
-        return item
     end
-    -- Eğer özel isimle bulunamadıysa elde tutulan yemek aracını kuşandır
-    local anyFood = getAnyCarriedFoodObject()
-    if anyFood and anyFood:IsA("Tool") and humanoid then
-        if anyFood.Parent ~= LocalPlayer.Character then
-            pcall(function() humanoid:EquipTool(anyFood) end)
-            task.wait(0.1)
+end
+
+-- Etkileşim öncesi karakter üzerindeki nesne ve attribute imzasını alır
+local function getCharacterSignature()
+    local sig = { count = 0, attrHash = "" }
+    local char = LocalPlayer.Character
+    local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+
+    if char then
+        for _, child in ipairs(char:GetChildren()) do
+            if not STANDARD_CHAR_PARTS[child.Name] and not child:IsA("Script") and not child:IsA("LocalScript") then
+                sig.count = sig.count + 1
+            end
         end
-        return anyFood
+        local ok, attrs = pcall(function() return char:GetAttributes() end)
+        if ok and type(attrs) == "table" then
+            for k, v in pairs(attrs) do
+                sig.attrHash = sig.attrHash .. tostring(k) .. "=" .. tostring(v) .. ";"
+            end
+        end
     end
-    return nil
+    if backpack then
+        sig.count = sig.count + #backpack:GetChildren()
+    end
+    return sig
+end
+
+local function hasSignatureChanged(oldSig)
+    local newSig = getCharacterSignature()
+    return (newSig.count ~= oldSig.count) or (newSig.attrHash ~= oldSig.attrHash)
 end
 
 -- ==========================================
@@ -427,7 +352,7 @@ end
 
 local function markPromptCooldown(prompt, seconds)
     if prompt then
-        AI_State.PromptCooldowns[prompt] = os.clock() + (seconds or 2.0)
+        AI_State.PromptCooldowns[prompt] = os.clock() + (seconds or 1.5)
     end
 end
 
@@ -441,7 +366,6 @@ local function getSmartPrompt(includeKws, excludeKws, ignoreEnabled, maxDistLimi
             if (ignoreEnabled or desc.Enabled) and not isPromptOnCooldown(desc) then
                 local pos = getPromptPos(desc)
                 if pos then
-                    -- Kendi metni, nesne metni ve doğrudan ebeveyni kontrol edilir (Üst oda isimleri yanlış elemeyi önlemek için hariç)
                     local directText = string.lower((desc.ActionText or "") .. " " .. (desc.ObjectText or "") .. " " .. desc.Name .. " " .. desc.Parent.Name)
                     local searchText = directText
                     if desc.Parent:IsA("Attachment") and desc.Parent.Parent then
@@ -511,7 +435,7 @@ local function getOvenPrompt()
 end
 
 -- ==========================================
--- COFFIN ROOM KONTROLÜ (V40 RADAR)
+-- COFFIN ROOM KONTROLÜ (V43 RADAR)
 -- ==========================================
 local function isInCoffinRoom(rootPart)
     if not rootPart then return false end
@@ -537,7 +461,7 @@ local function isInCoffinRoom(rootPart)
 end
 
 -- ==========================================
--- HAREKET MOTORU & ÇİFT KATMANLI PROMPT TETİKLEYİCİ
+-- HAREKET MOTORU & PROMPT TETİKLEYİCİ
 -- ==========================================
 table.insert(Connections, RunService.Stepped:Connect(function()
     if IsMoving and CONFIG.NoclipOnMove and LocalPlayer.Character then
@@ -553,10 +477,10 @@ local function moveToPosition(targetPos, speedMultiplier, customOffset)
     if not isSafePos(targetPos, rootPart.Position) then return false end
 
     local multiplier = speedMultiplier or 1
-    local safeOffset = customOffset or Vector3.new(0.6, 2.0, 0.6)
+    local safeOffset = customOffset or Vector3.new(0.5, 1.8, 0.5)
     local dest = targetPos + safeOffset
 
-    if (rootPart.Position - dest).Magnitude <= 3.2 then
+    if (rootPart.Position - dest).Magnitude <= 2.8 then
         return true
     end
 
@@ -804,7 +728,7 @@ local function checkAndCleanBodies()
 end
 
 -- ==========================================
--- GÖREV 3: OTO TABUT (ANTI-STUCK DURUM MAKİNESİ)
+-- GÖREV 3: OTO TABUT (ANTI-STUCK AI)
 -- ==========================================
 local function setCoffinPhase(newPhase)
     AI_State.CoffinPhase = newPhase
@@ -827,6 +751,7 @@ local function checkAndBurnCoffins()
     end
     
     if AI_State.CoffinPhase == "PICKUP" then
+        unequipWeaponIfHeld()
         local coffinPrompt = getSmartPrompt(CONFIG.CoffinKeywords, CONFIG.CoffinBlacklist, false, 80)
         if coffinPrompt then
             local targetPos = getPromptPos(coffinPrompt)
@@ -888,7 +813,7 @@ local function checkAndBurnCoffins()
                 local _, rPart, _ = getCharacterParts()
                 if rPart then 
                     firePrompt(burnPrompt, rPart, targetPos, false)
-                    task.wait(1.1) 
+                    task.wait(1.0)
                     setCoffinPhase("PICKUP")
                     return true
                 end
@@ -902,39 +827,38 @@ local function checkAndBurnCoffins()
 end
 
 -- ==========================================
--- GÖREV 4: HİBRİT AKILLI KITCHEN AI
--- (Tekli ve Çoklu Taşıma + Delta Doğrulama)
+-- GÖREV 4: AKILLI MUTFAK AI (V43)
+-- (1. Biftek Al -> 2. Patates Al -> 3. İkisiyle Ocağa Git & Pişir -> 4. Tabağı Al & Depola)
 -- ==========================================
--- Malzemeyi 2 hızlı deneme ile almaya çalışır; isim veya Delta nesne değişimiyle doğrular
-local function tryGrabIngredient(tag, label, keywords)
+local function setKitchenStep(newStep)
+    AI_State.KitchenStep = newStep
+    AI_State.KitchenStepTime = os.clock()
+end
+
+-- Hedef malzemeye gider, etkileşime girer ve alındığını (prompt kapanması veya karakter değişimi) doğrular
+local function collectIngredientVerified(stepLabel, keywords)
+    unequipWeaponIfHeld()
+
     local prompt = getSmartPrompt(keywords, CONFIG.KitchenBlacklist, false, 150)
     if not prompt then return false end
 
     local pos = getPromptPos(prompt)
     if not pos then return false end
 
-    for attempt = 1, 2 do
+    for attempt = 1, 3 do
         if not genv.AutoKitchen then return false end
-        if findInventoryItem(keywords, CONFIG.KitchenBlacklist) then
-            AI_State.CarriedIngredients[tag] = true
-            AI_State.LastPickedIngredient = tag
-            return true
-        end
+        updateUIStatus(string.format("%s (%d/3)...", stepLabel, attempt))
 
-        updateUIStatus(string.format("Mutfak AI: %s Alınıyor (%d/2)", label, attempt))
-        if moveToPosition(pos, 0.8, Vector3.new(0.4, 1.8, 0.4)) then
+        if moveToPosition(pos, 0.85, Vector3.new(0, 1.5, 0)) then
             local _, rPart, _ = getCharacterParts()
             if rPart then
-                local snapBefore = takeCarrySnapshot()
+                local beforeSig = getCharacterSignature()
                 firePrompt(prompt, rPart, pos, attempt > 1)
 
                 local waitStart = os.clock()
                 while os.clock() - waitStart < 0.45 do
-                    local byName = findInventoryItem(keywords, CONFIG.KitchenBlacklist)
-                    local byDelta = hasNewCarriedObject(snapBefore)
-                    if byName or byDelta then
-                        AI_State.CarriedIngredients[tag] = true
-                        AI_State.LastPickedIngredient = tag
+                    -- Prompt kapandıysa, yok olduysa veya karakterde nesne/attribute değiştiyse kesin alındı
+                    if (not prompt.Parent) or (not prompt.Enabled) or hasSignatureChanged(beforeSig) then
                         return true
                     end
                     task.wait(0.08)
@@ -943,44 +867,8 @@ local function tryGrabIngredient(tag, label, keywords)
         end
     end
 
-    -- Eğer 2 denemede de alınamadıysa (ör. eller doluysa veya kutu boşsa) kısa bekleme listesine al
-    markPromptCooldown(prompt, 1.5)
-    return false
-end
-
-local function depositOrCookAtStove(stovePrompt)
-    local stovePos = getPromptPos(stovePrompt)
-    if not stovePos then return false end
-
-    updateUIStatus("Mutfak AI: Ocağa Götürülüyor / Pişiriliyor...")
-    if moveToPosition(stovePos, 0.8, Vector3.new(0.4, 1.8, 0.4)) then
-        local _, rPart, _ = getCharacterParts()
-        if rPart then
-            -- 1) Doğrudan ocağı tetikle
-            firePrompt(stovePrompt, rPart, stovePos, false)
-            task.wait(0.3)
-
-            -- 2) Elde hâlâ biftek varsa kuşandırıp ocağı tekrar tetikle
-            if findInventoryItem(CONFIG.KitchenBeefKeywords, CONFIG.KitchenBlacklist) then
-                equipSpecificItem(CONFIG.KitchenBeefKeywords, CONFIG.KitchenBlacklist)
-                firePrompt(stovePrompt, rPart, stovePos, true)
-                task.wait(0.25)
-            end
-
-            -- 3) Elde hâlâ patates veya başka gıda varsa kuşandırıp ocağı tetikle
-            if findInventoryItem(CONFIG.KitchenPotatoKeywords, CONFIG.KitchenBlacklist) or getAnyCarriedFoodObject() then
-                equipSpecificItem(CONFIG.KitchenPotatoKeywords, CONFIG.KitchenBlacklist)
-                firePrompt(stovePrompt, rPart, stovePos, true)
-                task.wait(0.25)
-            end
-
-            AI_State.CarriedIngredients.BEEF = false
-            AI_State.CarriedIngredients.POTATO = false
-            AI_State.LastPickedIngredient = nil
-            return true
-        end
-    end
-    return false
+    -- 3 kez tam üstünde tetiklendiyse (sınırsız kutu olabilir) bir sonraki adıma geç
+    return true
 end
 
 local function checkAndKitchenFarm()
@@ -988,110 +876,163 @@ local function checkAndKitchenFarm()
     local _, myRoot, _ = getCharacterParts()
     if not myRoot then return false end
 
-    -- 1. ADIM: Hazır/Pişmiş yemek varsa önce onu al ve depola
-    local holdingCooked = findInventoryItem(CONFIG.KitchenReadyKeywords, CONFIG.KitchenBlacklist)
-    local readyFoodPrompt = getSmartPrompt(CONFIG.KitchenReadyKeywords, CONFIG.KitchenBlacklist, false, 150)
-    local storePrompt = getSmartPrompt(CONFIG.KitchenStoreKeywords, CONFIG.KitchenBlacklist, false, 150)
+    -- Anti-Stuck: Aynı adımda 15 saniyeden fazla takılırsa sıfırla
+    if os.clock() - AI_State.KitchenStepTime > 15 then
+        table.clear(AI_State.PromptCooldowns)
+        setKitchenStep("GET_BEEF")
+    end
 
-    if (holdingCooked or readyFoodPrompt) and storePrompt then
-        if not holdingCooked and readyFoodPrompt then
-            local readyPos = getPromptPos(readyFoodPrompt)
-            if readyPos then
-                updateUIStatus("Mutfak AI: Pişmiş Yemek Alınıyor...")
-                if moveToPosition(readyPos, 0.8) then
-                    local _, rPart, _ = getCharacterParts()
-                    if rPart then firePrompt(readyFoodPrompt, rPart, readyPos, false) end
-                    task.wait(0.3)
-                end
-            end
-        end
+    local step = AI_State.KitchenStep
 
-        local storePos = getPromptPos(storePrompt)
-        if storePos then
-            updateUIStatus("Mutfak AI: Yemek Depolanıyor...")
-            if moveToPosition(storePos, 0.8) then
-                local _, rPart, _ = getCharacterParts()
-                if rPart then
-                    equipSpecificItem(CONFIG.KitchenReadyKeywords, CONFIG.KitchenBlacklist)
-                    firePrompt(storePrompt, rPart, storePos, false)
-                    task.wait(0.3)
-                end
-            end
-            AI_State.CarriedIngredients.BEEF = false
-            AI_State.CarriedIngredients.POTATO = false
-            AI_State.LastPickedIngredient = nil
-            return true
+    -- Başlangıçta ocakta önceden kalmış hazır yemek varsa önce onu depola
+    if step == "GET_BEEF" then
+        local existingReady = getSmartPrompt(CONFIG.KitchenReadyKeywords, CONFIG.KitchenBlacklist, false, 150)
+        local existingStore = getSmartPrompt(CONFIG.KitchenStoreKeywords, CONFIG.KitchenBlacklist, false, 150)
+        if existingReady and existingStore then
+            setKitchenStep("TAKE_AND_STORE")
+            step = "TAKE_AND_STORE"
         end
     end
 
-    -- 2. ADIM: Envanter ve El durumunu gerçek zamanlı analiz et
-    local hasBeef = (findInventoryItem(CONFIG.KitchenBeefKeywords, CONFIG.KitchenBlacklist) ~= nil) or AI_State.CarriedIngredients.BEEF
-    local hasPotato = (findInventoryItem(CONFIG.KitchenPotatoKeywords, CONFIG.KitchenBlacklist) ~= nil) or AI_State.CarriedIngredients.POTATO
-    local holdingAnyFood = getAnyCarriedFoodObject() ~= nil
-    local stovePrompt = getSmartPrompt(CONFIG.KitchenCookKeywords, CONFIG.KitchenBlacklist, false, 150)
-
-    -- Durum A: İki malzeme de elde -> Doğrudan ocağa git!
-    if hasBeef and hasPotato then
-        if stovePrompt then
-            return depositOrCookAtStove(stovePrompt)
+    -- ====================================================
+    -- ADIM 1: BİFTEĞİ AL (Ocağa gitme, önce bifteği garantile)
+    -- ====================================================
+    if step == "GET_BEEF" then
+        local gotBeef = collectIngredientVerified("Mutfak AI [1/4]: Biftek Alınıyor", CONFIG.KitchenBeefKeywords)
+        if gotBeef then
+            task.wait(0.15)
+            setKitchenStep("GET_POTATO")
+            return true
+        else
+            updateUIStatus("Mutfak AI [1/4]: Biftek bekleniyor...")
+            task.wait(0.4)
+            return false
         end
-        updateUIStatus("Mutfak AI: [Et:✓ Patates:✓] Ocak bekleniyor...")
-        task.wait(0.5)
+
+    -- ====================================================
+    -- ADIM 2: PATATESİ AL (İkisini birden almış ol)
+    -- ====================================================
+    elseif step == "GET_POTATO" then
+        local gotPotato = collectIngredientVerified("Mutfak AI [2/4]: Patates Alınıyor", CONFIG.KitchenPotatoKeywords)
+        if gotPotato then
+            task.wait(0.15)
+            setKitchenStep("GO_TO_STOVE")
+            return true
+        else
+            updateUIStatus("Mutfak AI [2/4]: Patates bekleniyor...")
+            task.wait(0.4)
+            return false
+        end
+
+    -- ====================================================
+    -- ADIM 3: İKİSİNİ ALMIŞKEN OCAĞA GİT & PİŞİR
+    -- ====================================================
+    elseif step == "GO_TO_STOVE" then
+        local stovePrompt = getSmartPrompt(CONFIG.KitchenCookKeywords, CONFIG.KitchenBlacklist, false, 150)
+        if not stovePrompt then
+            updateUIStatus("Mutfak AI [3/4]: Ocak bekleniyor...")
+            task.wait(0.4)
+            return false
+        end
+
+        local stovePos = getPromptPos(stovePrompt)
+        if stovePos then
+            updateUIStatus("Mutfak AI [3/4]: Ocağa Gidiliyor & Pişiriliyor...")
+            if moveToPosition(stovePos, 0.85, Vector3.new(0, 1.5, 0)) then
+                local _, rPart, _ = getCharacterParts()
+                if rPart then
+                    -- İlk etkileşim: Malzemeleri ocağa koy / pişir
+                    firePrompt(stovePrompt, rPart, stovePos, false)
+                    task.wait(0.35)
+
+                    -- Eğer ocak prompt'u hâlâ aktifse (örn. koyduktan sonra "Cook" basmak gerekiyorsa) tekrar tetikle
+                    local stoveAgain = getSmartPrompt(CONFIG.KitchenCookKeywords, CONFIG.KitchenBlacklist, false, 25)
+                    if stoveAgain and stoveAgain.Enabled then
+                        firePrompt(stoveAgain, rPart, stovePos, true)
+                        task.wait(0.3)
+                    end
+
+                    setKitchenStep("WAIT_COOK")
+                    return true
+                end
+            end
+        end
+
+    -- ====================================================
+    -- ADIM 3.5: YEMEĞİN PİŞMESİNİ BEKLE
+    -- ====================================================
+    elseif step == "WAIT_COOK" then
+        local readyPrompt = getSmartPrompt(CONFIG.KitchenReadyKeywords, CONFIG.KitchenBlacklist, false, 150)
+        if readyPrompt then
+            setKitchenStep("TAKE_AND_STORE")
+            return true
+        end
+
+        -- Eğer pişirme henüz başlamadıysa ocağa bir kez daha dokun
+        local stoveStill = getSmartPrompt(CONFIG.KitchenCookKeywords, CONFIG.KitchenBlacklist, false, 30)
+        if stoveStill and stoveStill.Enabled then
+            local actTxt = string.lower((stoveStill.ActionText or "") .. " " .. (stoveStill.ObjectText or ""))
+            if string.find(actTxt, "cook") or string.find(actTxt, "pişir") or string.find(actTxt, "start") then
+                local _, rPart, _ = getCharacterParts()
+                local sPos = getPromptPos(stoveStill)
+                if rPart and sPos then
+                    firePrompt(stoveStill, rPart, sPos, true)
+                end
+            end
+        end
+
+        updateUIStatus("Mutfak AI [3/4]: Yemek pişiyor, bekleniyor...")
+        task.wait(0.4)
+        return false
+
+    -- ====================================================
+    -- ADIM 4: PİŞMİŞ YEMEĞİ AL & DEPOYA KOY
+    -- ====================================================
+    elseif step == "TAKE_AND_STORE" then
+        unequipWeaponIfHeld()
+        local readyPrompt = getSmartPrompt(CONFIG.KitchenReadyKeywords, CONFIG.KitchenBlacklist, false, 150)
+        local storePrompt = getSmartPrompt(CONFIG.KitchenStoreKeywords, CONFIG.KitchenBlacklist, false, 150)
+
+        if readyPrompt then
+            local readyPos = getPromptPos(readyPrompt)
+            if readyPos then
+                updateUIStatus("Mutfak AI [4/4]: Pişmiş Yemek Alınıyor...")
+                if moveToPosition(readyPos, 0.85, Vector3.new(0, 1.5, 0)) then
+                    local _, rPart, _ = getCharacterParts()
+                    if rPart then
+                        firePrompt(readyPrompt, rPart, readyPos, false)
+                        task.wait(0.35)
+                        if readyPrompt and readyPrompt.Parent and readyPrompt.Enabled then
+                            firePrompt(readyPrompt, rPart, readyPos, true)
+                            task.wait(0.3)
+                        end
+                    end
+                end
+            end
+        end
+
+        if storePrompt then
+            local storePos = getPromptPos(storePrompt)
+            if storePos then
+                updateUIStatus("Mutfak AI [4/4]: Yemek Depolanıyor...")
+                if moveToPosition(storePos, 0.85, Vector3.new(0, 1.5, 0)) then
+                    local _, rPart, _ = getCharacterParts()
+                    if rPart then
+                        firePrompt(storePrompt, rPart, storePos, false)
+                        task.wait(0.35)
+                    end
+                    -- Döngü tamamlandı, yeniden Biftek alımına dön
+                    setKitchenStep("GET_BEEF")
+                    return true
+                end
+            end
+        end
+
+        setKitchenStep("GET_BEEF")
         return false
     end
 
-    -- Durum B: Sadece Biftek elde -> Patatesi almayı dene; alınamıyorsa (tek eşya limiti) Bifteği ocağa bırak!
-    if hasBeef and not hasPotato then
-        local gotPotato = tryGrabIngredient("POTATO", "Patates", CONFIG.KitchenPotatoKeywords)
-        if gotPotato and stovePrompt then
-            return depositOrCookAtStove(stovePrompt)
-        elseif stovePrompt then
-            -- Sunucu aynı anda 2 eşya taşımaya izin vermiyorsa eldeki bifteği ocağa koy
-            return depositOrCookAtStove(stovePrompt)
-        end
-    end
-
-    -- Durum C: Sadece Patates elde -> Bifteği almayı dene; alınamıyorsa (tek eşya limiti) Patatesi ocağa bırak!
-    if hasPotato and not hasBeef then
-        local gotBeef = tryGrabIngredient("BEEF", "Biftek", CONFIG.KitchenBeefKeywords)
-        if gotBeef and stovePrompt then
-            return depositOrCookAtStove(stovePrompt)
-        elseif stovePrompt then
-            -- Sunucu aynı anda 2 eşya taşımaya izin vermiyorsa eldeki patatesi ocağa koy
-            return depositOrCookAtStove(stovePrompt)
-        end
-    end
-
-    -- Durum D: İsimsiz bir gıda nesnesi elde tutuluyorsa -> Diğer malzemeyi dene, olmazsa ocağa götür
-    if holdingAnyFood and not hasBeef and not hasPotato then
-        local gotOther = tryGrabIngredient("BEEF", "Biftek", CONFIG.KitchenBeefKeywords)
-            or tryGrabIngredient("POTATO", "Patates", CONFIG.KitchenPotatoKeywords)
-        if stovePrompt then
-            return depositOrCookAtStove(stovePrompt)
-        end
-    end
-
-    -- Durum E: Eller tamamen boş -> Sırayla Biftek ve Patates topla (biri alınamazsa diğeri engellenmez)
-    local pickedBeef = tryGrabIngredient("BEEF", "Biftek", CONFIG.KitchenBeefKeywords)
-    local pickedPotato = tryGrabIngredient("POTATO", "Patates", CONFIG.KitchenPotatoKeywords)
-
-    if pickedBeef or pickedPotato then
-        if stovePrompt then
-            return depositOrCookAtStove(stovePrompt)
-        end
-        return true
-    end
-
-    -- Durum F: Malzemeler zaten ocağa konduysa ve ocakta "Cook" prompt'u aktifse pişirmeyi başlat
-    if stovePrompt then
-        local actText = string.lower((stovePrompt.ActionText or "") .. " " .. (stovePrompt.ObjectText or ""))
-        if string.find(actText, "cook") or string.find(actText, "pişir") or string.find(actText, "start") then
-            return depositOrCookAtStove(stovePrompt)
-        end
-    end
-
-    updateUIStatus("Mutfak AI: Malzeme veya ocak bekleniyor...")
-    task.wait(0.5)
+    task.wait(0.35)
     return false
 end
 
@@ -1113,7 +1054,7 @@ local function startGuardLogicLoop()
                 updateUIStatus("AI Beklemede...")
                 task.wait(0.35)
             else
-                task.wait(0.15)
+                task.wait(0.12)
             end
         end)
         if not ok then task.wait(0.8) end
@@ -1174,16 +1115,14 @@ end)
 KitchenBtn.Activated:Connect(function()
     genv.AutoKitchen = not genv.AutoKitchen
     if genv.AutoKitchen then 
-        AI_State.CarriedIngredients.BEEF = false
-        AI_State.CarriedIngredients.POTATO = false
-        AI_State.LastPickedIngredient = nil
+        setKitchenStep("GET_BEEF")
         table.clear(AI_State.PromptCooldowns)
         KitchenBtn.BackgroundColor3 = Color3.fromRGB(46, 170, 95)
-        KitchenBtn.Text = "4. KITCHEN OTO-FARM (HİBRİT AI): AÇIK"
+        KitchenBtn.Text = "4. KITCHEN OTO-FARM (ZEKİ AI): AÇIK"
         triggerLoop()
     else 
         KitchenBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 60)
-        KitchenBtn.Text = "4. KITCHEN OTO-FARM (HİBRİT AI): KAPALI"
+        KitchenBtn.Text = "4. KITCHEN OTO-FARM (ZEKİ AI): KAPALI"
     end
 end)
 
