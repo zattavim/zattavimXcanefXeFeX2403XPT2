@@ -34,24 +34,27 @@ genv.AutoGuardClean = false
 genv.AutoGuardBurn = false
 genv.AutoKitchen = false
 
-local CONFIG = {
+llocal CONFIG = {
     WeaponNames = {
-        "mps-5", "vector-9", "golden mps-5", "beatblaster", "skull spray", 
+        "mps-5", "vector-9", "golden mps-5", "beatblaster", "skull spray",
         "ar-47", "m4", "aux-9", "raptor-12", "revolver", "gun", "pistol", "weapon", "silah", "rifle", "shotgun"
     },
     BodyKeywords = {"clean", "temizle", "body", "corpse", "ceset"},
     CoffinKeywords = {"coffin", "tabut", "box", "pick up", "grab", "take"},
-    BurnKeywords = {"burn", "incinerator", "fire", "yak", "fırın", "interact", "furnace"},
+    BurnKeywords = {"burn", "incinerator", "fire", "yak", "fırın", "furnace", "cremat"},
     KitchenBeefKeywords = {"beef", "meat", "et"},
     KitchenPotatoKeywords = {"potato", "patates"},
     KitchenCookKeywords = {"cook", "pişir", "stove", "oven"},
     KitchenStoreKeywords = {"store", "depo", "fridge", "tray", "drop"},
     KitchenReadyKeywords = {"cooked", "take food", "pick up food", "hazır"},
-    
-    BodyBlacklist = {"coffin", "tabut", "beef", "potato", "kitchen", "cook", "store", "food"},
-    CoffinBlacklist = {"beef", "potato", "kitchen", "cook", "store", "food", "clean", "temizle", "door", "room", "equip", "outfit", "buy", "shop", "exit"},
+
+    BodyBlacklist = {"coffin", "tabut", "beef", "potato", "kitchen", "cook", "store", "food", "door", "exit"},
+    CoffinBlacklist = {
+        "beef", "meat", "potato", "patates", "kitchen", "cook", "stove", "store", "fridge", "tray", "food",
+        "clean", "temizle", "door", "room", "equip", "outfit", "buy", "shop", "exit"
+    },
     KitchenBlacklist = {
-        "coffin", "tabut", "body", "corpse", "ceset", "burn", "incinerator", "clean", 
+        "coffin", "tabut", "body", "corpse", "ceset", "burn", "incinerator", "furnace", "clean",
         "sith", "skin", "guard", "equip", "buy", "outfit", "room", "door", "exit"
     },
 
@@ -229,211 +232,416 @@ ModeBtn.Parent = MainFrame
 Instance.new("UICorner", ModeBtn).CornerRadius = UDim.new(0, 8)
 
 -- ==========================================
--- GÜVENLİ POZİSYON KONTROLÜ
+-- ÇEKİRDEK MOTOR V2: PROMPT ÖNBELLEĞİ, RADAR VE HAREKET
+-- (isSafePos -> firePrompt arasındaki tüm bloğun yerine yapıştırın)
 -- ==========================================
-local function isSafePos(pos, myRootPos)
-    if not pos or typeof(pos) ~= "Vector3" then return false end
-    if pos.X ~= pos.X or pos.Y ~= pos.Y or pos.Z ~= pos.Z then return false end
-    if myRootPos and pos.Y < (myRootPos.Y - 55) then return false end
-    return true
-end
+local isSafePos, getPromptPos, getPrompt, getOvenPrompt, isInCoffinRoom, getCharacterParts, moveToPosition, firePrompt
+do
+    -- ------------------------------------------
+    -- 1. OLAY TABANLI PROMPT ÖNBELLEĞİ (Workspace:GetDescendants() yerine 200x hızlı)
+    -- ------------------------------------------
+    local PromptCache = {}
+    local NoclipSaved = {}
 
--- ==========================================
--- AKILLI KELİME ARAMA & PROMPT GETİRİCİ
--- ==========================================
-local function getPromptPos(desc)
-    if not desc or not desc.Parent then return nil end
-    if desc.Parent:IsA("BasePart") then return desc.Parent.Position end
-    if desc.Parent:IsA("Model") then 
-        if desc.Parent.PrimaryPart then return desc.Parent.PrimaryPart.Position end
-        return desc.Parent:GetPivot().Position
-    end
-    return nil
-end
-
-local function getPrompt(includeKws, excludeKws, ignoreEnabled)
-    for _, desc in ipairs(Workspace:GetDescendants()) do
-        if desc:IsA("ProximityPrompt") and desc.Parent then
-            if ignoreEnabled or desc.Enabled then
-                local isValidParent = desc.Parent:IsA("BasePart") or desc.Parent:IsA("Model")
-                if isValidParent then
-                    local fullText = string.lower((desc.ActionText or "").." "..(desc.ObjectText or "").." "..desc.Name.." "..desc.Parent.Name)
-                    if desc.Parent.Parent then fullText = fullText .. " " .. string.lower(desc.Parent.Parent.Name) end
-
-                    local blacklisted = false
-                    if excludeKws then
-                        for _, ex in ipairs(excludeKws) do
-                            if string.find(fullText, ex, 1, true) then blacklisted = true; break end
-                        end
-                    end
-
-                    if not blacklisted and includeKws then
-                        for _, inc in ipairs(includeKws) do
-                            if string.find(fullText, inc, 1, true) then return desc end
-                        end
-                    end
-                end
-            end
+    local function registerPrompt(inst)
+        if inst and inst:IsA("ProximityPrompt") then
+            PromptCache[inst] = true
         end
     end
-    return nil
-end
 
-local function getOvenPrompt()
+    local function unregisterPrompt(inst)
+        if PromptCache[inst] then
+            PromptCache[inst] = nil
+        end
+    end
+
+    -- Başlangıçta yalnızca 1 kez tara, sonrasında olaylarla canlı takip et
     for _, desc in ipairs(Workspace:GetDescendants()) do
         if desc:IsA("ProximityPrompt") then
-            if desc.Enabled then
-                local act = string.lower(desc.ActionText or "")
-                local pName = desc.Parent and string.lower(desc.Parent.Name) or ""
-                if act == "interact" or string.find(act, "burn") or string.find(pName, "burn") or string.find(pName, "incin") or string.find(pName, "oven") then
-                    if not string.find(pName, "door") and not string.find(pName, "exit") and not string.find(pName, "room") then
-                        return desc
+            PromptCache[desc] = true
+        end
+    end
+    table.insert(Connections, Workspace.DescendantAdded:Connect(registerPrompt))
+    table.insert(Connections, Workspace.DescendantRemoving:Connect(unregisterPrompt))
+
+    -- ------------------------------------------
+    -- 2. GÜVENLİ POZİSYON VE KARAKTER YARDIMCILARI
+    -- ------------------------------------------
+    isSafePos = function(pos, myRootPos)
+        if not pos or typeof(pos) ~= "Vector3" then return false end
+        if pos.X ~= pos.X or pos.Y ~= pos.Y or pos.Z ~= pos.Z then return false end
+        if myRootPos and pos.Y < (myRootPos.Y - 55) then return false end
+        return true
+    end
+
+    getCharacterParts = function()
+        local character = LocalPlayer.Character
+        if not character then return nil, nil, nil end
+        local rootPart = character:FindFirstChild("HumanoidRootPart")
+        local humanoid = character:FindFirstChildOfClass("Humanoid")
+        if rootPart and humanoid and humanoid.Health > 0 then
+            return character, rootPart, humanoid
+        end
+        return nil, nil, nil
+    end
+
+    -- BasePart, Model ve Attachment destekli konum okuyucu
+    getPromptPos = function(desc)
+        if not desc or not desc.Parent then return nil end
+        local parent = desc.Parent
+        if parent:IsA("BasePart") then
+            return parent.Position
+        elseif parent:IsA("Attachment") then
+            return parent.WorldPosition
+        elseif parent:IsA("Model") then
+            if parent.PrimaryPart then
+                return parent.PrimaryPart.Position
+            end
+            local ok, cf = pcall(function() return parent:GetPivot() end)
+            if ok and cf then return cf.Position end
+        end
+        return nil
+    end
+
+    -- ------------------------------------------
+    -- 3. KELİME-SINIRI VE ÇAPRAZ FİLTRELİ PROMPT ARAMA
+    -- ------------------------------------------
+    local function getPromptSearchText(desc)
+        local parent = desc.Parent
+        local pName = parent and parent.Name or ""
+        local gpName = (parent and parent.Parent) and parent.Parent.Name or ""
+        local ggpName = (parent and parent.Parent and parent.Parent.Parent) and parent.Parent.Parent.Name or ""
+        local raw = (desc.ActionText or "") .. " " .. (desc.ObjectText or "") .. " " .. desc.Name .. " " .. pName .. " " .. gpName .. " " .. ggpName
+        return string.lower(raw)
+    end
+
+    -- Kısa kelimeler ("et", "yak", "box") için tam kelime sınırı: "get potato" asla "et" ile eşleşmez!
+    local function matchesIncludeKeyword(fullText, paddedText, kw)
+        local k = string.lower(kw)
+        if #k <= 3 then
+            return string.find(paddedText, " " .. k .. " ", 1, true) ~= nil
+        end
+        return string.find(fullText, k, 1, true) ~= nil
+    end
+
+    -- Mutfak içi alt-görevlerin birbiriyle çakışmasını kesin engelleyen çapraz koruma
+    local KITCHEN_CROSS_EXCLUDE = {
+        Beef   = {"potato", "patates", "cook", "pişir", "stove", "oven", "store", "depo", "fridge", "tray", "cooked", "ready", "hazır"},
+        Potato = {"beef", "meat", "cook", "pişir", "stove", "oven", "store", "depo", "fridge", "tray", "cooked", "ready", "hazır"},
+        Cook   = {"beef", "meat", "potato", "patates", "store", "depo", "fridge", "tray", "cooked", "take food", "pick up food", "hazır"},
+        Store  = {"beef", "meat", "potato", "patates", "cook", "pişir", "stove", "oven", "cooked", "take food", "pick up food"},
+        Ready  = {"beef", "meat", "potato", "patates", "store", "depo", "fridge", "drop"},
+    }
+
+    local function getAutoCrossExclude(includeKws)
+        if includeKws == CONFIG.KitchenBeefKeywords then return KITCHEN_CROSS_EXCLUDE.Beef end
+        if includeKws == CONFIG.KitchenPotatoKeywords then return KITCHEN_CROSS_EXCLUDE.Potato end
+        if includeKws == CONFIG.KitchenCookKeywords then return KITCHEN_CROSS_EXCLUDE.Cook end
+        if includeKws == CONFIG.KitchenStoreKeywords then return KITCHEN_CROSS_EXCLUDE.Store end
+        if includeKws == CONFIG.KitchenReadyKeywords then return KITCHEN_CROSS_EXCLUDE.Ready end
+        return nil
+    end
+
+    local function isBlacklisted(fullText, list)
+        if not list then return false end
+        for _, ex in ipairs(list) do
+            if string.find(fullText, string.lower(ex), 1, true) then
+                return true
+            end
+        end
+        return false
+    end
+
+    -- En yakın geçerli ve güvenli prompt'u döndürür (rastgele ilk eşleşme yerine!)
+    getPrompt = function(includeKws, excludeKws, ignoreEnabled)
+        local char, myRoot = getCharacterParts()
+        local myPos = myRoot and myRoot.Position or nil
+        local crossEx = getAutoCrossExclude(includeKws)
+
+        local bestPrompt = nil
+        local bestDist = math.huge
+
+        for desc in pairs(PromptCache) do
+            if not desc or not desc.Parent or not desc:IsDescendantOf(Workspace) then
+                PromptCache[desc] = nil
+            elseif (ignoreEnabled or desc.Enabled) and not (char and desc:IsDescendantOf(char)) then
+                local parent = desc.Parent
+                if parent:IsA("BasePart") or parent:IsA("Model") or parent:IsA("Attachment") then
+                    local fullText = getPromptSearchText(desc)
+
+                    if not isBlacklisted(fullText, excludeKws) and not isBlacklisted(fullText, crossEx) then
+                        local matched = false
+                        if includeKws then
+                            local padded = " " .. string.gsub(fullText, "[%p%c]", " ") .. " "
+                            for _, inc in ipairs(includeKws) do
+                                if matchesIncludeKeyword(fullText, padded, inc) then
+                                    matched = true
+                                    break
+                                end
+                            end
+                        end
+
+                        if matched then
+                            local pos = getPromptPos(desc)
+                            if pos and isSafePos(pos, myPos) then
+                                if not myPos then
+                                    return desc
+                                end
+                                local dist = (myPos - pos).Magnitude
+                                if dist < bestDist then
+                                    bestDist = dist
+                                    bestPrompt = desc
+                                end
+                            end
+                        end
                     end
                 end
             end
         end
-    end
-    return nil
-end
 
--- ==========================================
--- COFFIN ROOM KONTROLÜ (V38 KUSURSUS RADAR)
--- ==========================================
-local function isInCoffinRoom(rootPart)
-    if not rootPart then return false end
-    
-    -- 300'den 75'e düşürüldü. Ayrıca aynı katta(Y ekseni) olup olmadığı kontrolü eklendi.
-    local maxDistance = 75
-    local maxYDiff = 20
-    
-    local ovenPrompt = getOvenPrompt()
-    if ovenPrompt then
-        local ovenPos = getPromptPos(ovenPrompt)
-        if ovenPos then
-            local dist = (rootPart.Position - ovenPos).Magnitude
-            local yDiff = math.abs(rootPart.Position.Y - ovenPos.Y)
-            if dist <= maxDistance and yDiff <= maxYDiff then
-                return true
+        return bestPrompt
+    end
+
+    -- Mutfak ocağı veya sıradan "Interact" düğmeleriyle asla karışmayan akıllı Tabut Fırını bulucu
+    local OVEN_EXCLUDE = {
+        "door", "exit", "room", "kitchen", "cook", "pişir", "stove",
+        "beef", "meat", "potato", "patates", "food", "store", "fridge", "tray",
+        "clean", "temizle", "buy", "shop", "equip", "outfit"
+    }
+
+    getOvenPrompt = function()
+        local char, myRoot = getCharacterParts()
+        local myPos = myRoot and myRoot.Position or nil
+
+        local bestPrompt = nil
+        local bestDist = math.huge
+
+        for desc in pairs(PromptCache) do
+            if not desc or not desc.Parent or not desc:IsDescendantOf(Workspace) then
+                PromptCache[desc] = nil
+            elseif desc.Enabled and not (char and desc:IsDescendantOf(char)) then
+                local parent = desc.Parent
+                if parent:IsA("BasePart") or parent:IsA("Model") or parent:IsA("Attachment") then
+                    local fullText = getPromptSearchText(desc)
+                    if not isBlacklisted(fullText, OVEN_EXCLUDE) then
+                        local act = string.lower(desc.ActionText or "")
+                        local padded = " " .. string.gsub(fullText, "[%p%c]", " ") .. " "
+
+                        local hasOvenKeyword = string.find(fullText, "burn", 1, true)
+                            or string.find(fullText, "incin", 1, true)
+                            or string.find(fullText, "furnace", 1, true)
+                            or string.find(fullText, "cremat", 1, true)
+                            or string.find(fullText, "fırın", 1, true)
+                            or string.find(fullText, "oven", 1, true)
+                            or string.find(padded, " yak ", 1, true)
+
+                        -- "interact" yalnızca yakıcı/tabut bağlamı taşıyorsa kabul edilir
+                        local isContextInteract = (act == "interact") and (
+                            hasOvenKeyword
+                            or string.find(fullText, "coffin", 1, true)
+                            or string.find(fullText, "fire", 1, true)
+                        )
+
+                        if hasOvenKeyword or isContextInteract then
+                            local pos = getPromptPos(desc)
+                            if pos and isSafePos(pos, myPos) then
+                                if not myPos then
+                                    return desc
+                                end
+                                local dist = (myPos - pos).Magnitude
+                                if dist < bestDist then
+                                    bestDist = dist
+                                    bestPrompt = desc
+                                end
+                            end
+                        end
+                    end
+                end
             end
         end
+
+        return bestPrompt
     end
-    
-    local coffinPrompt = getPrompt(CONFIG.CoffinKeywords, CONFIG.CoffinBlacklist, false)
-    if coffinPrompt then
-        local coffinPos = getPromptPos(coffinPrompt)
-        if coffinPos then
-            local dist = (rootPart.Position - coffinPos).Magnitude
-            local yDiff = math.abs(rootPart.Position.Y - coffinPos.Y)
-            if dist <= maxDistance and yDiff <= maxYDiff then
-                return true
+
+    -- ------------------------------------------
+    -- 4. COFFIN ROOM RADARI
+    -- ------------------------------------------
+    isInCoffinRoom = function(rootPart)
+        if not rootPart or typeof(rootPart) ~= "Instance" or not rootPart.Parent then
+            return false
+        end
+
+        local maxDistance = 75
+        local maxYDiff = 20
+
+        local ovenPrompt = getOvenPrompt()
+        if ovenPrompt then
+            local ovenPos = getPromptPos(ovenPrompt)
+            if ovenPos then
+                local dist = (rootPart.Position - ovenPos).Magnitude
+                local yDiff = math.abs(rootPart.Position.Y - ovenPos.Y)
+                if dist <= maxDistance and yDiff <= maxYDiff then
+                    return true
+                end
             end
         end
-    end
-    
-    return false
-end
 
--- ==========================================
--- YARDIMCI FONKSİYONLAR & HAREKET MOTORU
--- ==========================================
-local function getCharacterParts()
-    local character = LocalPlayer.Character
-    if not character then return nil, nil, nil end
-    local rootPart = character:FindFirstChild("HumanoidRootPart")
-    local humanoid = character:FindFirstChildOfClass("Humanoid")
-    if rootPart and humanoid and humanoid.Health > 0 then return character, rootPart, humanoid end
-    return nil, nil, nil
-end
-
-table.insert(Connections, RunService.Stepped:Connect(function()
-    if IsMoving and CONFIG.NoclipOnMove and LocalPlayer.Character then
-        for _, part in ipairs(LocalPlayer.Character:GetDescendants()) do
-            if part:IsA("BasePart") and part.CanCollide then part.CanCollide = false end
-        end
-    end
-end))
-
-local function moveToPosition(targetPos, speedMultiplier)
-    local _, rootPart, humanoid = getCharacterParts()
-    if not rootPart or not humanoid then return false end
-    if not isSafePos(targetPos, rootPart.Position) then return false end
-
-    local multiplier = speedMultiplier or 1
-    local safeOffset = Vector3.new(1.0, 2.5, 1.0) 
-    local dest = targetPos + safeOffset
-
-    IsMoving = true 
-
-    if CONFIG.MovementMode == "Teleport" then
-        rootPart.AssemblyLinearVelocity = Vector3.zero
-        rootPart.CFrame = CFrame.new(dest)
-        task.wait(0.25)
-        IsMoving = false
-        return true
-    else
-        local distance = (rootPart.Position - dest).Magnitude
-        local activeSpeed = CONFIG.TweenSpeed * multiplier
-        local duration = math.clamp(distance / activeSpeed, 0.1, 12.0)
-        local tweenInfo = TweenInfo.new(duration, Enum.EasingStyle.Linear)
-        
-        local originalAnchored = rootPart.Anchored
-        rootPart.Anchored = true
-        rootPart.AssemblyLinearVelocity = Vector3.zero
-        
-        ActiveTween = TweenService:Create(rootPart, tweenInfo, {CFrame = CFrame.new(dest)})
-        ActiveTween:Play()
-
-        local completed = false
-        local tweenConn
-        tweenConn = ActiveTween.Completed:Connect(function() completed = true end)
-        
-        while not completed do
-            if not (genv.AutoGuardExecute or genv.AutoGuardClean or genv.AutoGuardBurn or genv.AutoKitchen) then 
-                ActiveTween:Cancel(); break 
+        local coffinPrompt = getPrompt(CONFIG.CoffinKeywords, CONFIG.CoffinBlacklist, false)
+        if coffinPrompt then
+            local coffinPos = getPromptPos(coffinPrompt)
+            if coffinPos then
+                local dist = (rootPart.Position - coffinPos).Magnitude
+                local yDiff = math.abs(rootPart.Position.Y - coffinPos.Y)
+                if dist <= maxDistance and yDiff <= maxYDiff then
+                    return true
+                end
             end
-            task.wait(0.05)
         end
-        
-        if tweenConn then tweenConn:Disconnect() end 
-        IsMoving = false 
-        rootPart.AssemblyLinearVelocity = Vector3.zero
-        task.wait(0.05) 
-        rootPart.Anchored = originalAnchored 
-        task.wait(0.05)
-        
-        return completed
-    end
-end
 
-local function firePrompt(prompt, rootPart, targetPos, fastMode)
-    if not prompt or not prompt.Parent or not targetPos then return false end
-    
-    local distance = (rootPart.Position - targetPos).Magnitude
-    if distance > 30 then return false end 
-    
-    if not fastMode then
-        local lookPos = Vector3.new(targetPos.X, rootPart.Position.Y, targetPos.Z)
-        pcall(function() rootPart.CFrame = CFrame.lookAt(rootPart.Position, lookPos) end)
-        task.wait(0.1)
+        return false
     end
-    
-    if prompt and prompt.Parent and prompt:IsDescendantOf(Workspace) then
-        local origHold = prompt.HoldDuration or 0
-        local origLoS = prompt.RequiresLineOfSight
-        pcall(function() prompt.RequiresLineOfSight = false end)
-        
-        if typeof(fireproximityprompt) == "function" then
-            pcall(function() fireproximityprompt(prompt, 1, true) end)
+
+    -- ------------------------------------------
+    -- 5. KENDİNİ ONARAN NOCLIP & HAREKET MOTORU
+    -- ------------------------------------------
+    local function restoreNoclip()
+        for part, origCollide in pairs(NoclipSaved) do
+            if part and part.Parent and part:IsA("BasePart") then
+                pcall(function() part.CanCollide = origCollide end)
+            end
+            NoclipSaved[part] = nil
+        end
+    end
+
+    table.insert(Connections, RunService.Stepped:Connect(function()
+        if IsMoving and CONFIG.NoclipOnMove and LocalPlayer.Character then
+            for _, part in ipairs(LocalPlayer.Character:GetDescendants()) do
+                if part:IsA("BasePart") and part.CanCollide then
+                    if NoclipSaved[part] == nil then
+                        NoclipSaved[part] = true
+                    end
+                    part.CanCollide = false
+                end
+            end
+        elseif next(NoclipSaved) ~= nil then
+            restoreNoclip()
+        end
+    end))
+
+    moveToPosition = function(targetPos, speedMultiplier)
+        local _, rootPart, humanoid = getCharacterParts()
+        if not rootPart or not humanoid then return false end
+        if not isSafePos(targetPos, rootPart.Position) then return false end
+
+        local multiplier = speedMultiplier or 1
+        local safeOffset = Vector3.new(1.0, 2.5, 1.0)
+        local dest = targetPos + safeOffset
+
+        -- Zaten hedef noktanın hemen dibindeysek gereksiz tween başlatma
+        local initialDist = (rootPart.Position - dest).Magnitude
+        if initialDist <= 1.8 then
+            rootPart.AssemblyLinearVelocity = Vector3.zero
+            return true
+        end
+
+        -- Önceden yarım kalmış tween varsa güvenle iptal et
+        if ActiveTween then
+            pcall(function() ActiveTween:Cancel() end)
+            ActiveTween = nil
+        end
+
+        IsMoving = true
+
+        if CONFIG.MovementMode == "Teleport" then
+            rootPart.AssemblyLinearVelocity = Vector3.zero
+            rootPart.CFrame = CFrame.new(dest)
+            task.wait(0.18)
+            IsMoving = false
+            restoreNoclip()
+            return true
         else
-            pcall(function() prompt:InputHoldBegin() end)
-            task.wait(origHold > 0 and origHold or 0.1)
-            pcall(function() prompt:InputHoldEnd() end)
+            local activeSpeed = math.max((CONFIG.TweenSpeed or 95) * multiplier, 15)
+            local duration = math.clamp(initialDist / activeSpeed, 0.08, 12.0)
+            local tweenInfo = TweenInfo.new(duration, Enum.EasingStyle.Linear)
+
+            local completed = false
+            local tweenConn = nil
+
+            local okMove = pcall(function()
+                rootPart.Anchored = true
+                rootPart.AssemblyLinearVelocity = Vector3.zero
+
+                ActiveTween = TweenService:Create(rootPart, tweenInfo, { CFrame = CFrame.new(dest) })
+                tweenConn = ActiveTween.Completed:Connect(function()
+                    completed = true
+                end)
+                ActiveTween:Play()
+
+                while not completed do
+                    -- Görev kapatıldıysa veya karakter öldüyse tween'i anında kes
+                    local anyOn = genv.AutoGuardExecute or genv.AutoGuardClean or genv.AutoGuardBurn or genv.AutoKitchen
+                    if not anyOn or not rootPart.Parent or humanoid.Health <= 0 then
+                        ActiveTween:Cancel()
+                        break
+                    end
+                    task.wait(0.04)
+                end
+            end)
+
+            if tweenConn then tweenConn:Disconnect() end
+            ActiveTween = nil
+            IsMoving = false
+
+            -- Karakter asla havada Anchored kilitli kalmasın
+            if rootPart and rootPart.Parent then
+                rootPart.AssemblyLinearVelocity = Vector3.zero
+                task.wait(0.04)
+                rootPart.Anchored = false
+                task.wait(0.04)
+            end
+            restoreNoclip()
+
+            return okMove and completed
         end
-        
-        pcall(function() prompt.RequiresLineOfSight = origLoS end)
-        return true
     end
-    return false
+
+    -- ------------------------------------------
+    -- 6. GÜVENLİ PROMPT TETİKLEYİCİ
+    -- ------------------------------------------
+    firePrompt = function(prompt, rootPart, targetPos, fastMode)
+        if not prompt or not prompt.Parent or not targetPos then return false end
+        if not rootPart or not rootPart.Parent then return false end
+        if prompt:IsA("ProximityPrompt") and not prompt.Enabled then return false end
+
+        local distance = (rootPart.Position - targetPos).Magnitude
+        if distance > 30 then return false end
+
+        if not fastMode then
+            local lookPos = Vector3.new(targetPos.X, rootPart.Position.Y, targetPos.Z)
+            if (lookPos - rootPart.Position).Magnitude > 0.1 then
+                pcall(function() rootPart.CFrame = CFrame.lookAt(rootPart.Position, lookPos) end)
+            end
+            task.wait(0.08)
+        end
+
+        if prompt and prompt.Parent and prompt:IsDescendantOf(Workspace) and (not prompt:IsA("ProximityPrompt") or prompt.Enabled) then
+            local origHold = prompt.HoldDuration or 0
+            local origLoS = prompt.RequiresLineOfSight
+            pcall(function() prompt.RequiresLineOfSight = false end)
+
+            if typeof(fireproximityprompt) == "function" then
+                pcall(function() fireproximityprompt(prompt, 1, true) end)
+            else
+                pcall(function() prompt:InputHoldBegin() end)
+                task.wait(origHold > 0 and origHold or 0.1)
+                pcall(function() prompt:InputHoldEnd() end)
+            end
+
+            pcall(function() prompt.RequiresLineOfSight = origLoS end)
+            return true
+        end
+        return false
+    end
 end
 
 -- ==========================================
@@ -587,7 +795,7 @@ do
         MaxRetries = 2,             -- Aynı beden için tek turda deneme sayısı
         MaxPromptFails = 2,         -- Üst üste başarısız olursa geçici kara listeye al
         IgnoreDuration = 6.0,       -- Hatalı/ulaşılamaz bedeni yoksayma süresi (sn)
-        SamePromptSkipDist = 2.2,   -- Aynı bedenin zaten dibindeysek tekrar yürümeyi atla
+        SamePromptSkipDist = 3.5,   -- Aynı bedenin zaten dibindeysek tekrar yürümeyi atla
         RagdollDriftLimit = 4.5,    -- Beden yürürken bu kadar kaydıysa konumu tazele
         DefaultMaxDist = 50,        -- CONFIG.MaxCleanDistance tanımsızsa güvenli varsayılan
     }
@@ -829,7 +1037,7 @@ do
         StateTimeout = 20,
         OvenScanCooldown = 3.0,
         MaxRetries = 2,
-        SamePromptSkipDist = 2.0, -- Yalnızca AYNI prompt için yürümeyi atla
+        SamePromptSkipDist = 3.5, -- Yalnızca AYNI prompt için yürümeyi atla
     }
 
     local function setCoffinState(newState)
@@ -1319,7 +1527,7 @@ do
         -- Ayarlar (Çalışan v2 ve orijinal zamanlamalarla tam uyumlu)
         StateTimeout = 20,
         MaxRetries = 2,
-        SamePromptSkipDist = 1.8, -- Yalnızca AYNI prompt için tekrar yürümeyi atla
+        SamePromptSkipDist = 3.5, -- Yalnızca AYNI prompt için tekrar yürümeyi atla
     }
 
     local IGNORE_WORDS = {
