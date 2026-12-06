@@ -1522,7 +1522,7 @@ do
 end
 
 -- ==========================================
--- GÖREV 4: AKILLI KITCHEN (AI v4 - KARARLI & ANTI-LOOP)
+-- GÖREV 4: AKILLI KITCHEN (AI v5 - PLATE KORUMALI & ANTI-LOOP)
 -- ==========================================
 local checkAndKitchenFarm
 do
@@ -1533,7 +1533,7 @@ do
         HasBeef = false,
         HasPotato = false,
 
-        -- Sadece gerçek Roblox Tool nesneleri için güvenli öğrenme (Attribute/Value taraması YOK)
+        -- Yalnızca eşyaya özgü kesin Tool adları öğrenilir (ortak "Plate" asla kaydedilmez)
         LearnedTools = {
             Beef = nil,
             Potato = nil,
@@ -1549,18 +1549,112 @@ do
         StoreFailCount = 0,
         FlipOrder = false,
 
-        -- Ayarlar (Çalışan v2 ve orijinal zamanlamalarla tam uyumlu)
         StateTimeout = 20,
         MaxRetries = 2,
-        SamePromptSkipDist = 3.5, -- Yalnızca AYNI prompt için tekrar yürümeyi atla
+        SamePromptSkipDist = 3.5,
     }
 
-    local IGNORE_WORDS = {
-        take = true, grab = true, get = true, pick = true, up = true,
-        put = true, place = true, use = true, cook = true, store = true,
-        collect = true, hold = true, interact = true,
-        al = true, koy = true, pisir = true, depola = true, topla = true,
+    local TR_CHAR_MAP = {
+        ["İ"] = "i", ["ı"] = "i",
+        ["Ş"] = "s", ["ş"] = "s",
+        ["Ğ"] = "g", ["ğ"] = "g",
+        ["Ü"] = "u", ["ü"] = "u",
+        ["Ö"] = "o", ["ö"] = "o",
+        ["Ç"] = "c", ["ç"] = "c",
     }
+
+    local function normalizeText(str)
+        if not str or str == "" then return "" end
+        local folded = string.gsub(tostring(str), "[\194-\244][\128-\191]*", TR_CHAR_MAP)
+        return string.lower(folded)
+    end
+
+    -- Ortak kap/tabak isimleri ("Plate", "Tray" vb.) tek başına malzeme veya pişmiş yemek sayılmaz
+    local GENERIC_CONTAINER_WORDS = { "plate", "tabak", "tray", "tepsi", "dish", "bowl" }
+
+    -- Yalnızca kesin olarak ayırt edici Tool isimleri
+    local STRICT_TOOL_RULES = {
+        Beef = {
+            include = { "beef", "meat", "et" },
+            exclude = { "cooked", "ready", "hazir", "potato", "patates" },
+        },
+        Potato = {
+            include = { "potato", "patates" },
+            exclude = { "cooked", "ready", "hazir", "beef", "meat" },
+        },
+        ReadyFood = {
+            include = { "cooked", "ready", "hazir" },
+            exclude = { "raw", "cig" },
+        },
+    }
+
+    local function containsKeyword(normText, paddedText, kw)
+        local k = normalizeText(kw)
+        if k == "" then return false end
+        if #k <= 3 then
+            return string.find(paddedText, " " .. k .. " ", 1, true) ~= nil
+        end
+        return string.find(normText, k, 1, true) ~= nil
+    end
+
+    local function isStrictToolForKey(toolName, itemKey)
+        local rule = STRICT_TOOL_RULES[itemKey]
+        if not rule then return false end
+
+        local norm = normalizeText(toolName)
+        if norm == "" then return false end
+        local padded = " " .. string.gsub(norm, "[%p%c]", " ") .. " "
+
+        if type(CONFIG.KitchenBlacklist) == "table" then
+            for _, bad in ipairs(CONFIG.KitchenBlacklist) do
+                local b = normalizeText(bad)
+                if b ~= "" and string.find(norm, b, 1, true) then
+                    return false
+                end
+            end
+        end
+
+        for _, ex in ipairs(rule.exclude) do
+            if containsKeyword(norm, padded, ex) then
+                return false
+            end
+        end
+
+        for _, inc in ipairs(rule.include) do
+            if containsKeyword(norm, padded, inc) then
+                return true
+            end
+        end
+
+        return false
+    end
+
+    local function isGenericPlateToolName(toolName)
+        local norm = normalizeText(toolName)
+        if norm == "" then return false end
+        if isStrictToolForKey(toolName, "ReadyFood")
+            or isStrictToolForKey(toolName, "Beef")
+            or isStrictToolForKey(toolName, "Potato")
+        then
+            return false
+        end
+
+        for _, word in ipairs(GENERIC_CONTAINER_WORDS) do
+            if string.find(norm, word, 1, true) then
+                return true
+            end
+        end
+        return norm == "food"
+    end
+
+    local function isToolBoundToOtherKey(toolName, targetKey)
+        for key, boundName in pairs(KitchenAI.LearnedTools) do
+            if key ~= targetKey and boundName == toolName then
+                return true
+            end
+        end
+        return false
+    end
 
     local function resetKitchenState()
         KitchenAI.HasReadyFood = false
@@ -1571,7 +1665,6 @@ do
         KitchenAI.LastPrompt = nil
     end
 
-    -- Yalnızca kesin olarak çalışan 2. dönüş değerini (root) esas al; char/hum'ı root'tan güvenle türet
     local function getAliveRoot()
         if not genv.AutoKitchen then return nil, nil end
         local _, root, _ = getCharacterParts()
@@ -1620,41 +1713,6 @@ do
         end
     end
 
-    local function matchesKeywords(toolName, keywords, blacklist)
-        local lowerName = string.lower(tostring(toolName or ""))
-        if lowerName == "" then return false end
-
-        if type(blacklist) == "table" then
-            for _, bad in ipairs(blacklist) do
-                local b = string.lower(tostring(bad or ""))
-                if b ~= "" and string.find(lowerName, b, 1, true) then
-                    return false
-                end
-            end
-        end
-
-        if type(keywords) == "string" then
-            keywords = { keywords }
-        end
-        if type(keywords) ~= "table" then return false end
-
-        for _, rawKw in ipairs(keywords) do
-            local kw = string.lower(tostring(rawKw or ""))
-            if kw ~= "" then
-                if string.find(lowerName, kw, 1, true) or string.find(kw, lowerName, 1, true) then
-                    return true
-                end
-                for word in string.gmatch(kw, "%a+") do
-                    if #word >= 3 and not IGNORE_WORDS[word] and string.find(lowerName, word, 1, true) then
-                        return true
-                    end
-                end
-            end
-        end
-        return false
-    end
-
-    -- Sadece gerçek Tool nesnelerini tara (sıfır yanlış pozitif)
     local function getOwnedTools(char)
         local tools = {}
         local lp = Players.LocalPlayer
@@ -1677,14 +1735,31 @@ do
         return tools
     end
 
-    local function hasToolForKey(tools, itemKey, keywords)
+    local function hasGenericPlate(tools)
+        for toolName, count in pairs(tools) do
+            if count > 0 and isGenericPlateToolName(toolName) then
+                return true
+            end
+        end
+        return false
+    end
+
+    local function hasStrictToolForKey(tools, itemKey)
         local learned = KitchenAI.LearnedTools[itemKey]
         if learned then
-            return (tools[learned] or 0) > 0
+            if not isStrictToolForKey(learned, itemKey) or isGenericPlateToolName(learned) then
+                KitchenAI.LearnedTools[itemKey] = nil
+            else
+                return (tools[learned] or 0) > 0
+            end
         end
 
         for toolName, count in pairs(tools) do
-            if count > 0 and matchesKeywords(toolName, keywords, CONFIG.KitchenBlacklist) then
+            if count > 0
+                and not isGenericPlateToolName(toolName)
+                and not isToolBoundToOtherKey(toolName, itemKey)
+                and isStrictToolForKey(toolName, itemKey)
+            then
                 KitchenAI.LearnedTools[itemKey] = toolName
                 return true
             end
@@ -1692,13 +1767,13 @@ do
         return false
     end
 
-    -- Elde gerçek Tool varsa hafızayı anında eşitle (elindeki patatesi bir daha almayı önler)
+    -- Yalnızca kesin isimli Tool'ları eşitler; ortak "Plate" hiçbir bayrağı zorla true yapmaz
     local function syncToolInventory(char)
         local tools = getOwnedTools(char)
 
-        local hasReady = hasToolForKey(tools, "ReadyFood", CONFIG.KitchenReadyKeywords)
-        local hasBeef = hasToolForKey(tools, "Beef", CONFIG.KitchenBeefKeywords)
-        local hasPotato = hasToolForKey(tools, "Potato", CONFIG.KitchenPotatoKeywords)
+        local hasReady = hasStrictToolForKey(tools, "ReadyFood")
+        local hasBeef = hasStrictToolForKey(tools, "Beef")
+        local hasPotato = hasStrictToolForKey(tools, "Potato")
 
         if KitchenAI.LearnedTools.ReadyFood then
             KitchenAI.HasReadyFood = hasReady
@@ -1721,7 +1796,6 @@ do
         return tools
     end
 
-    -- Akıllı etkileşim: Farklı hedefe DAİMA yürü (patatesten ete atlamayı keser)
     local function smartInteract(prompt, statusMsg, expectDisappear, maxWait, toolKey)
         local holdDuration = 0
         if typeof(prompt) == "Instance" and prompt:IsA("ProximityPrompt") then
@@ -1739,7 +1813,6 @@ do
 
             setKitchenStatus(statusMsg, attempt == 1)
 
-            -- KRİTİK DÜZELTME: Farklı bir prompta gidiyorsak mesafe ne olursa olsun moveToPosition(pos, 0.6) çalıştır!
             local dist = (root.Position - targetPos).Magnitude
             local mustMove = (KitchenAI.LastPrompt ~= prompt) or (dist > KitchenAI.SamePromptSkipDist)
             local arrived = true
@@ -1771,16 +1844,23 @@ do
                         break
                     end
 
-                    -- Yeni Tool düştüyse anında öğren ve beklemeden devam et
                     if toolKey and beforeTools then
                         local nowTools = getOwnedTools(freshChar)
                         for tName, tCount in pairs(nowTools) do
                             if tCount > (beforeTools[tName] or 0) then
-                                if not KitchenAI.LearnedTools[toolKey] then
+                                local strictMatch = isStrictToolForKey(tName, toolKey)
+                                    and not isGenericPlateToolName(tName)
+                                    and not isToolBoundToOtherKey(tName, toolKey)
+
+                                if strictMatch then
                                     KitchenAI.LearnedTools[toolKey] = tName
+                                    confirmed = true
+                                    break
+                                elseif not expectDisappear then
+                                    -- Malzeme alırken ortak "Plate" geldiyse bu adımı onayla ama LearnedTools'a kaydetme
+                                    confirmed = true
+                                    break
                                 end
-                                confirmed = true
-                                break
                             end
                         end
                         if confirmed then break end
@@ -1796,16 +1876,17 @@ do
                     return true
                 end
 
-                -- Bu eşyanın kesinlikle Tool verdiğini öğrendiysek ama envantere düşmediyse tekrar dene
-                if toolKey and KitchenAI.LearnedTools[toolKey] then
+                -- Yalnızca bu etkileşimde gerçekten yeni artan kesin Tool varsa onayla (eldeki eski Plate'i sayma)
+                if toolKey and beforeTools and KitchenAI.LearnedTools[toolKey] then
+                    local learnedName = KitchenAI.LearnedTools[toolKey]
                     local checkTools = getOwnedTools(freshChar)
-                    if (checkTools[KitchenAI.LearnedTools[toolKey]] or 0) > 0 then
+                    if (checkTools[learnedName] or 0) > (beforeTools[learnedName] or 0) then
                         KitchenAI.ConsecutiveFails = 0
                         KitchenAI.LastActionTime = os.clock()
                         return true
                     end
                 elseif not expectDisappear then
-                    -- Tool kullanmayan (sunucu taraflı) oyunlarda v2 gibi akıcı devam et
+                    -- İkinci malzeme mevcut Plate üzerine ekleniyorsa akıcı devam et
                     KitchenAI.ConsecutiveFails = 0
                     KitchenAI.LastActionTime = os.clock()
                     return true
@@ -1823,7 +1904,6 @@ do
         return false
     end
 
-    -- En kısa 3B rota (Ocak reddederse bir sonraki tur sırayı otomatik tersine çevirir)
     local function getOptimalIngredientOrder(myPos, beef, potato, stovePos)
         local beefPos = getPromptPos(beef)
         local potatoPos = getPromptPos(potato)
@@ -1855,14 +1935,16 @@ do
         end
     end
 
-    -- KRİTİK ANTI-LOOP: Boş ocak pişirmeyi reddederse orada asla takılma!
+    -- Ocak pişirmeyi reddederse tüm bayrakları temizle; asla depolamaya (store) kayma
     local function handleStoveRejection(char)
         KitchenAI.HasBeef = false
         KitchenAI.HasPotato = false
+        KitchenAI.HasReadyFood = false
+        KitchenAI.StoreFailCount = 0
         KitchenAI.LastPrompt = nil
-        KitchenAI.FlipOrder = not KitchenAI.FlipOrder -- Bir sonraki turda diğer malzemeden (Et) başla
-        syncToolInventory(char) -- Elde gerçek Tool varsa (örn. Patates) onu koru, sadece eksiği al
-        setKitchenStatus("Zeka: Eksik malzeme algılandı, tamamlanıyor...", true)
+        KitchenAI.FlipOrder = not KitchenAI.FlipOrder
+        syncToolInventory(char)
+        setKitchenStatus("Zeka: Eksik malzeme algılandı, malzemeler yenileniyor...", true)
     end
 
     checkAndKitchenFarm = function()
@@ -1876,7 +1958,7 @@ do
         local char, myRoot = getAliveRoot()
         if not char or not myRoot then return false end
 
-        syncToolInventory(char)
+        local ownedTools = syncToolInventory(char)
 
         -- ==========================================
         -- 1. ÖNCELİK: HAZIR YEMEĞİ AL VE DEPOLA
@@ -1891,7 +1973,7 @@ do
                     return true
                 else
                     KitchenAI.StoreFailCount = KitchenAI.StoreFailCount + 1
-                    if KitchenAI.StoreFailCount >= 2 and not KitchenAI.LearnedTools.ReadyFood then
+                    if KitchenAI.StoreFailCount >= 2 then
                         KitchenAI.HasReadyFood = false
                         KitchenAI.StoreFailCount = 0
                     end
@@ -1918,8 +2000,13 @@ do
                         KitchenAI.StoreFailCount = 0
                         return true
                     end
+                    return false
                 end
-                return false
+
+                -- Elde pişmemiş tabak/malzeme varken hazır yemek alınamadıysa takılıp kalma, 2. önceliğe (pişirmeye) geç
+                if not (hasGenericPlate(ownedTools) or KitchenAI.HasBeef or KitchenAI.HasPotato) then
+                    return false
+                end
             else
                 setKitchenStatus("Zeka: Hazır yemek var fakat depo uygun değil!")
             end
@@ -1935,10 +2022,10 @@ do
                 if smartInteract(stove, "Zeka: Eldeki Malzemeler Ocağa Koyuluyor...", true, 0.55, nil) then
                     KitchenAI.HasBeef = false
                     KitchenAI.HasPotato = false
+                    KitchenAI.HasReadyFood = false
                     KitchenAI.FlipOrder = false
                     return true
                 elseif isPromptValid(stove, char) then
-                    -- Ocak hâlâ boşsa takılı kalma, malzeme eksiğini anında tamamla
                     handleStoveRejection(char)
                 end
             else
@@ -1976,6 +2063,11 @@ do
                 end
             end
 
+            -- İki malzemenin de toplandığını kesin doğrula; tek malzemeyle ocağa asla gitme
+            if not KitchenAI.HasBeef or not KitchenAI.HasPotato then
+                return false
+            end
+
             if not isPromptValid(stove, char) then
                 stove = getPrompt(CONFIG.KitchenCookKeywords, CONFIG.KitchenBlacklist, false)
             end
@@ -1984,6 +2076,7 @@ do
                 if smartInteract(stove, "Zeka: Ocağa Koyuluyor...", true, 0.55, nil) then
                     KitchenAI.HasBeef = false
                     KitchenAI.HasPotato = false
+                    KitchenAI.HasReadyFood = false
                     KitchenAI.FlipOrder = false
                     return true
                 elseif isPromptValid(stove, char) then
