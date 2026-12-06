@@ -569,29 +569,237 @@ local function checkAndExecuteTargets()
 end
 
 -- ==========================================
--- GÖREV 2: BÖLGESEL BEDEN TEMİZLİĞİ
+-- GÖREV 2: AKILLI BÖLGESEL BEDEN TEMİZLİĞİ (AI v2 - TEK-LOCAL)
 -- ==========================================
-local function checkAndCleanBodies()
-    if not genv.AutoGuardClean then return false end
-    local _, myRoot, _ = getCharacterParts()
-    if not myRoot then return false end
+local checkAndCleanBodies
+do
+    local CleanAI = {
+        -- Buglı veya ulaşılamayan bedenler için geçici kara liste (prompt -> bitiş zamanı)
+        TempIgnore = {},
+        FailCounts = {},
 
-    local bodyPrompt = getPrompt(CONFIG.BodyKeywords, CONFIG.BodyBlacklist, false)
-    if bodyPrompt then
-        local targetPos = getPromptPos(bodyPrompt)
-        if isSafePos(targetPos, myRoot.Position) and (myRoot.Position - targetPos).Magnitude <= CONFIG.MaxCleanDistance then
-            updateUIStatus("Hızlı Beden Temizliği...")
-            if moveToPosition(targetPos, 1.6) then
-                local _, rPart, _ = getCharacterParts()
-                if rPart then 
-                    firePrompt(bodyPrompt, rPart, targetPos, true)
-                    task.wait(0.1) 
-                    return true 
-                end
+        LastChar = nil,
+        LastPrompt = nil,
+        LastStatusTime = 0,
+        LastCleanupTime = 0,
+
+        -- Ayarlar (Orijinal 1.6 hareket parametresi ve true firePrompt bayrağı korunur)
+        MaxRetries = 2,             -- Aynı beden için tek turda deneme sayısı
+        MaxPromptFails = 2,         -- Üst üste başarısız olursa geçici kara listeye al
+        IgnoreDuration = 6.0,       -- Hatalı/ulaşılamaz bedeni yoksayma süresi (sn)
+        SamePromptSkipDist = 2.2,   -- Aynı bedenin zaten dibindeysek tekrar yürümeyi atla
+        RagdollDriftLimit = 4.5,    -- Beden yürürken bu kadar kaydıysa konumu tazele
+        DefaultMaxDist = 50,        -- CONFIG.MaxCleanDistance tanımsızsa güvenli varsayılan
+    }
+
+    local function setCleanStatus(msg, force)
+        local now = os.clock()
+        if force or (now - CleanAI.LastStatusTime >= 0.35) then
+            CleanAI.LastStatusTime = now
+            updateUIStatus(msg)
+        end
+    end
+
+    -- Geçici kara listedeki süresi dolmuş veya silinmiş bedenleri temizle (bellek koruması)
+    local function pruneIgnoreTables()
+        local now = os.clock()
+        if (now - CleanAI.LastCleanupTime) < 5.0 then return end
+        CleanAI.LastCleanupTime = now
+
+        for prompt, untilTime in pairs(CleanAI.TempIgnore) do
+            if now >= untilTime or (typeof(prompt) == "Instance" and not prompt.Parent) then
+                CleanAI.TempIgnore[prompt] = nil
+                CleanAI.FailCounts[prompt] = nil
+            end
+        end
+
+        for prompt in pairs(CleanAI.FailCounts) do
+            if typeof(prompt) == "Instance" and not prompt.Parent then
+                CleanAI.FailCounts[prompt] = nil
             end
         end
     end
-    return false
+
+    local function markPromptFailed(prompt)
+        if not prompt then return end
+        local count = (CleanAI.FailCounts[prompt] or 0) + 1
+        CleanAI.FailCounts[prompt] = count
+        if count >= CleanAI.MaxPromptFails then
+            CleanAI.TempIgnore[prompt] = os.clock() + CleanAI.IgnoreDuration
+            CleanAI.FailCounts[prompt] = nil
+            CleanAI.LastPrompt = nil
+        end
+    end
+
+    local function isPromptIgnored(prompt)
+        if not prompt then return true end
+        local untilTime = CleanAI.TempIgnore[prompt]
+        if untilTime then
+            if os.clock() < untilTime then
+                return true
+            end
+            CleanAI.TempIgnore[prompt] = nil
+        end
+        return false
+    end
+
+    -- Yalnızca kesin çalışan 2. dönüş değerini (root) esas al; char/hum'ı root'tan türet
+    local function getAliveRoot()
+        if not genv.AutoGuardClean then return nil, nil end
+        local _, root, _ = getCharacterParts()
+        if not root or typeof(root) ~= "Instance" or not root.Parent then
+            return nil, nil
+        end
+
+        local char = root.Parent
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum and hum.Health <= 0 then
+            CleanAI.LastPrompt = nil
+            return nil, nil
+        end
+
+        if CleanAI.LastChar ~= char then
+            CleanAI.LastChar = char
+            CleanAI.LastPrompt = nil
+            table.clear(CleanAI.TempIgnore)
+            table.clear(CleanAI.FailCounts)
+        end
+
+        return char, root
+    end
+
+    local function isPromptValid(prompt, char)
+        if not prompt then return false end
+        if typeof(prompt) == "Instance" then
+            if not prompt.Parent then return false end
+            if char and typeof(char) == "Instance" and prompt:IsDescendantOf(char) then
+                return false
+            end
+            if prompt:IsA("ProximityPrompt") and not prompt.Enabled then
+                return false
+            end
+        end
+        return true
+    end
+
+    -- Güvenli mesafe ve bölge doğrulaması (nil korumalı)
+    local function isTargetEligible(targetPos, myPos)
+        if not targetPos or not myPos then return false end
+        local maxDist = CONFIG.MaxCleanDistance or CleanAI.DefaultMaxDist
+        if (myPos - targetPos).Magnitude > maxDist then
+            return false
+        end
+        local ok, safe = pcall(isSafePos, targetPos, myPos)
+        return ok and safe == true
+    end
+
+    -- Akıllı beden temizliği: Ragdoll takip, HoldDuration uyumu ve erken çıkışlı doğrulama
+    local function smartCleanInteract(prompt)
+        local holdDuration = 0
+        if typeof(prompt) == "Instance" and prompt:IsA("ProximityPrompt") then
+            holdDuration = prompt.HoldDuration or 0
+        end
+        local waitLimit = math.max(0.28, holdDuration + 0.25)
+
+        for attempt = 1, CleanAI.MaxRetries do
+            local char, root = getAliveRoot()
+            if not char or not root then return false end
+            if not isPromptValid(prompt, char) then return true end
+
+            local targetPos = getPromptPos(prompt)
+            if not isTargetEligible(targetPos, root.Position) then
+                return false
+            end
+
+            setCleanStatus("Temizlik Zeka: Hızlı Beden Temizliği...", attempt == 1)
+
+            local dist = (root.Position - targetPos).Magnitude
+            local mustMove = (CleanAI.LastPrompt ~= prompt) or (dist > CleanAI.SamePromptSkipDist)
+            local arrived = true
+            if mustMove then
+                arrived = moveToPosition(targetPos, 1.6)
+            end
+
+            if arrived then
+                CleanAI.LastPrompt = prompt
+                local freshChar, freshRoot = getAliveRoot()
+                if not freshChar or not freshRoot then return false end
+
+                -- Yoldayken başka biri temizlediyse hemen başarılı çık
+                if not isPromptValid(prompt, freshChar) then
+                    CleanAI.FailCounts[prompt] = nil
+                    return true
+                end
+
+                -- Ragdoll kayması kontrolü: Beden hareket ettiyse güncel konumu al ve yaklaş
+                local freshPos = getPromptPos(prompt)
+                if not freshPos or not isTargetEligible(freshPos, freshRoot.Position) then
+                    return false
+                end
+
+                if (freshRoot.Position - freshPos).Magnitude > CleanAI.RagdollDriftLimit then
+                    if not moveToPosition(freshPos, 1.6) then
+                        markPromptFailed(prompt)
+                        return false
+                    end
+                    freshChar, freshRoot = getAliveRoot()
+                    freshPos = getPromptPos(prompt)
+                    if not freshChar or not freshRoot or not freshPos or not isPromptValid(prompt, freshChar) then
+                        return not isPromptValid(prompt, freshChar)
+                    end
+                end
+
+                -- Orijinal 4. parametre (true) korunarak ateşle
+                firePrompt(prompt, freshRoot, freshPos, true)
+
+                -- Dinamik doğrulama: Beden silindiği an beklemeden sonraki göreve geç
+                local waited = 0
+                local step = 0.04
+                while waited < waitLimit do
+                    if not genv.AutoGuardClean then return false end
+                    if not isPromptValid(prompt, freshChar) then
+                        CleanAI.FailCounts[prompt] = nil
+                        CleanAI.LastPrompt = nil
+                        return true
+                    end
+                    task.wait(step)
+                    waited = waited + step
+                end
+            end
+
+            task.wait(0.06)
+        end
+
+        -- Temizlenemeyen/buglı bedeni geçici kara listeye al ki bot takılmasın
+        markPromptFailed(prompt)
+        return false
+    end
+
+    checkAndCleanBodies = function()
+        if not genv.AutoGuardClean then return false end
+
+        pruneIgnoreTables()
+
+        local char, myRoot = getAliveRoot()
+        if not char or not myRoot then return false end
+
+        local bodyPrompt = getPrompt(CONFIG.BodyKeywords, CONFIG.BodyBlacklist, false)
+        if not isPromptValid(bodyPrompt, char) then
+            return false
+        end
+
+        -- Hatalı/ulaşılamaz olarak işaretlenen bedeni geçici olarak atla
+        if isPromptIgnored(bodyPrompt) then
+            return false
+        end
+
+        local targetPos = getPromptPos(bodyPrompt)
+        if not isTargetEligible(targetPos, myRoot.Position) then
+            return false
+        end
+
+        return smartCleanInteract(bodyPrompt)
+    end
 end
 
 -- ==========================================
@@ -1741,30 +1949,375 @@ end
 
 
 -- ==========================================
--- ANA DÖNGÜ
+-- ANA DÖNGÜ: MERKEZİ AI ORCHESTRATOR (GÖREV 1-2-3-4)
+-- Eski startGuardLogicLoop ve triggerLoop yerine yapıştırın
 -- ==========================================
-local function startGuardLogicLoop()
-    if MainLoopRunning then return end
-    MainLoopRunning = true
-    while genv.AutoGuardExecute or genv.AutoGuardClean or genv.AutoGuardBurn or genv.AutoKitchen do
-        local ok, err = pcall(function()
-            local acted = false
-            if genv.AutoGuardExecute then acted = checkAndExecuteTargets() end
-            if not acted and genv.AutoGuardClean then acted = checkAndCleanBodies() end
-            if not acted and genv.AutoKitchen then acted = checkAndKitchenFarm() end 
-            if not acted and genv.AutoGuardBurn then acted = checkAndBurnCoffins() end
-            
-            if not acted then updateUIStatus("Bekleniyor..."); task.wait(0.5)
-            else task.wait(0.2) end
-        end)
-        if not ok then task.wait(1) end
-    end
-    MainLoopRunning = false
-    updateUIStatus("Durduruldu")
-end
+local startGuardLogicLoop, triggerLoop
+do
+    local CONFIG_AI = {
+        ActiveTick = 0.08,      -- İş yapıldıktan sonraki döngü aralığı (sn)
+        SwitchTick = 0.04,      -- Bir görev boş dönünce diğerine geçiş hızı (sn)
+        IdleTick = 0.25,        -- Tüm aktif görevler beklemedeyken FPS dostu bekleme
+        DeadTick = 0.40,        -- Karakter ölü/respawn durumundayken bekleme
+        ErrorQuarantine = 4.0,  -- Hata veren görevi izole etme süresi (sn)
+        MaxLockDuration = 12.0, -- Tabut taşıma kilidinin maksimum süresi (sn)
+        IdleStatusDelay = 2.0,  -- Uzun süre iş çıkmazsa "Bekleniyor..." yazma eşiği
+    }
 
-local function triggerLoop()
-    if not MainLoopRunning and (genv.AutoGuardExecute or genv.AutoGuardClean or genv.AutoGuardBurn or genv.AutoKitchen) then task.spawn(startGuardLogicLoop) end
+    local State = {
+        LockedTaskId = nil,
+        LockStartTime = 0,
+        LastWorkTime = 0,
+        LastIdleTextTime = 0,
+    }
+
+    local function hasAnyEnabled()
+        return genv.AutoGuardExecute == true
+            or genv.AutoGuardClean == true
+            or genv.AutoGuardBurn == true
+            or genv.AutoKitchen == true
+    end
+
+    -- Güvenli karakter kontrolü (yalnızca 2. dönüş değeri root esas alınır)
+    local function getOrchestratorRoot()
+        local _, root, _ = getCharacterParts()
+        if not root or typeof(root) ~= "Instance" or not root.Parent then
+            return nil, nil
+        end
+        local char = root.Parent
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum and hum.Health <= 0 then
+            return nil, nil
+        end
+        return char, root
+    end
+
+    local function safeInCoffinRoom(root)
+        if not root or type(isInCoffinRoom) ~= "function" then
+            return false
+        end
+        local ok, inside = pcall(isInCoffinRoom, root)
+        return ok and inside == true
+    end
+
+    local function isCoffinMidAction(root)
+        if not genv.AutoGuardBurn then return false end
+        if type(CoffinData) ~= "table" then return false end
+        local st = CoffinData.State
+        if st == "WALK_TO_OVEN" or st == "BURN" then
+            return safeInCoffinRoom(root)
+        end
+        return false
+    end
+
+    -- Görev 1-2-3-4 Akıllı Öncelik ve Çakışma Matrisi
+    local Tasks = {
+        {
+            id = "Execute",
+            name = "Görev 1 (İnfaz)",
+            basePriority = 100,     -- En yüksek öncelik (orijinal sıra korunur)
+            maxStreak = 3,
+            yieldDelay = 0.35,
+            idleBackoff = 0.16,
+            canBreakLock = true,    -- Acil hedef varsa kilitli işin önüne geçebilir
+            isEnabled = function()
+                return genv.AutoGuardExecute == true and type(checkAndExecuteTargets) == "function"
+            end,
+            isContextReady = function(_root)
+                return true
+            end,
+            isLocked = function(_root)
+                return false
+            end,
+            run = function()
+                return checkAndExecuteTargets()
+            end,
+        },
+        {
+            id = "Clean",
+            name = "Görev 2 (Temizlik)",
+            basePriority = 84,
+            maxStreak = 2,
+            yieldDelay = 0.55,
+            idleBackoff = 0.18,
+            canBreakLock = false,
+            isEnabled = function()
+                return genv.AutoGuardClean == true and type(checkAndCleanBodies) == "function"
+            end,
+            isContextReady = function(_root)
+                return true
+            end,
+            isLocked = function(_root)
+                return false
+            end,
+            run = function()
+                return checkAndCleanBodies()
+            end,
+        },
+        {
+            id = "Kitchen",
+            name = "Görev 4 (Mutfak)",
+            basePriority = 82,
+            maxStreak = 2,
+            yieldDelay = 0.45,
+            idleBackoff = 0.22,
+            canBreakLock = false,
+            isEnabled = function()
+                return genv.AutoKitchen == true and type(checkAndKitchenFarm) == "function"
+            end,
+            isContextReady = function(_root)
+                return true
+            end,
+            isLocked = function(_root)
+                return false
+            end,
+            run = function()
+                return checkAndKitchenFarm()
+            end,
+        },
+        {
+            id = "Coffin",
+            name = "Görev 3 (Tabut)",
+            basePriority = 80,      -- Coffin Room içinde +15 bonus ile 95'e çıkar
+            maxStreak = 2,
+            yieldDelay = 0.50,
+            idleBackoff = 0.25,
+            canBreakLock = false,
+            isEnabled = function()
+                return genv.AutoGuardBurn == true and type(checkAndBurnCoffins) == "function"
+            end,
+            isContextReady = function(root)
+                if safeInCoffinRoom(root) then
+                    return true
+                end
+                -- Oda dışındayken başka görev açıksa döngüyü meşgul etme
+                local otherActive = (genv.AutoGuardExecute == true)
+                    or (genv.AutoGuardClean == true)
+                    or (genv.AutoKitchen == true)
+                return not otherActive
+            end,
+            isLocked = function(root)
+                -- Tabut fırına taşınırken (WALK_TO_OVEN / BURN) Clean veya Kitchen araya giremez
+                return isCoffinMidAction(root)
+            end,
+            run = function()
+                return checkAndBurnCoffins()
+            end,
+        },
+    }
+
+    local function resetRuntimeCounters()
+        local now = os.clock()
+        State.LockedTaskId = nil
+        State.LockStartTime = 0
+        State.LastWorkTime = now
+        State.LastIdleTextTime = 0
+        for _, t in ipairs(Tasks) do
+            t.nextAllowed = 0
+            t.streak = 0
+            t.lastRunTime = now
+            t.errorCount = 0
+            t.quarantineUntil = 0
+        end
+    end
+
+    local function countEnabledTasks()
+        local count = 0
+        for _, t in ipairs(Tasks) do
+            if t.isEnabled() then
+                count = count + 1
+            end
+        end
+        return count
+    end
+
+    local function getTaskById(id)
+        for _, t in ipairs(Tasks) do
+            if t.id == id then return t end
+        end
+        return nil
+    end
+
+    local function updateTaskLock(root, now)
+        if State.LockedTaskId then
+            local lockedTask = getTaskById(State.LockedTaskId)
+            local expired = (now - State.LockStartTime) > CONFIG_AI.MaxLockDuration
+            if not lockedTask
+                or expired
+                or not lockedTask.isEnabled()
+                or now < lockedTask.quarantineUntil
+                or not lockedTask.isLocked(root)
+            then
+                State.LockedTaskId = nil
+                State.LockStartTime = 0
+            end
+        end
+
+        if not State.LockedTaskId then
+            for _, t in ipairs(Tasks) do
+                if t.isEnabled() and now >= t.quarantineUntil and t.isLocked(root) then
+                    State.LockedTaskId = t.id
+                    State.LockStartTime = now
+                    break
+                end
+            end
+        end
+    end
+
+    local function pickBestTask(root, now)
+        updateTaskLock(root, now)
+
+        -- Kilit aktifse önce kilidi kırabilen (Görev 1 - İnfaz) hazır mı bak, değilse kilitli görevi döndür
+        if State.LockedTaskId then
+            for _, t in ipairs(Tasks) do
+                if t.canBreakLock
+                    and t.isEnabled()
+                    and now >= t.quarantineUntil
+                    and now >= t.nextAllowed
+                    and t.isContextReady(root)
+                then
+                    return t
+                end
+            end
+
+            local lockedTask = getTaskById(State.LockedTaskId)
+            if lockedTask and lockedTask.isEnabled() and now >= lockedTask.quarantineUntil then
+                return lockedTask
+            end
+        end
+
+        local bestTask = nil
+        local bestScore = -math.huge
+
+        for _, t in ipairs(Tasks) do
+            if t.isEnabled()
+                and now >= t.quarantineUntil
+                and now >= t.nextAllowed
+                and t.isContextReady(root)
+            then
+                local score = t.basePriority
+
+                if t.id == "Coffin" and safeInCoffinRoom(root) then
+                    score = score + 15
+                end
+
+                -- Anti-Starvation: Bekleyen göreve kademeli öncelik artışı
+                local waitBonus = math.min((now - t.lastRunTime) * 4, 24)
+                score = score + waitBonus
+
+                -- Seri ceza: Aynı görev üst üste çalıştıysa diğerlerine fırsat ver
+                score = score - (t.streak * 12)
+
+                if score > bestScore then
+                    bestScore = score
+                    bestTask = t
+                end
+            end
+        end
+
+        return bestTask
+    end
+
+    local function executeTask(taskObj, root)
+        local ok, didWork = pcall(taskObj.run)
+        local finishTime = os.clock()
+        taskObj.lastRunTime = finishTime
+
+        if not ok then
+            taskObj.errorCount = taskObj.errorCount + 1
+            taskObj.streak = 0
+            local quarantine = math.min(CONFIG_AI.ErrorQuarantine * taskObj.errorCount, 15)
+            taskObj.quarantineUntil = finishTime + quarantine
+            if State.LockedTaskId == taskObj.id then
+                State.LockedTaskId = nil
+            end
+            warn(string.format("[AI Orchestrator] %s hatası (%d): %s", taskObj.name, taskObj.errorCount, tostring(didWork)))
+            return false
+        end
+
+        taskObj.errorCount = 0
+
+        if didWork then
+            State.LastWorkTime = finishTime
+            for _, other in ipairs(Tasks) do
+                if other ~= taskObj then
+                    other.streak = 0
+                end
+            end
+
+            taskObj.streak = taskObj.streak + 1
+
+            local multiEnabled = countEnabledTasks() > 1
+            if multiEnabled and not taskObj.isLocked(root) and taskObj.streak >= taskObj.maxStreak then
+                taskObj.nextAllowed = finishTime + taskObj.yieldDelay
+                taskObj.streak = 0
+            else
+                taskObj.nextAllowed = 0
+            end
+            return true
+        else
+            taskObj.streak = 0
+            local backoff = taskObj.idleBackoff
+            if taskObj.id == "Coffin" and not safeInCoffinRoom(root) then
+                backoff = 0.85
+            end
+            taskObj.nextAllowed = finishTime + backoff
+            return false
+        end
+    end
+
+    -- Orijinal imza korunur: UI veya dış çağrılar bozulmaz
+    startGuardLogicLoop = function()
+        if MainLoopRunning then return end
+        MainLoopRunning = true
+
+        local myToken = {}
+        genv._AIOrchestratorToken = myToken
+        resetRuntimeCounters()
+
+        while hasAnyEnabled() and genv._AIOrchestratorToken == myToken do
+            local _, root = getOrchestratorRoot()
+            if not root then
+                State.LockedTaskId = nil
+                task.wait(CONFIG_AI.DeadTick)
+            else
+                local now = os.clock()
+                local chosen = pickBestTask(root, now)
+
+                if chosen then
+                    local didWork = executeTask(chosen, root)
+                    if didWork then
+                        task.wait(CONFIG_AI.ActiveTick)
+                    else
+                        task.wait(CONFIG_AI.SwitchTick)
+                    end
+                else
+                    -- Görevlerin kendi bilgilendirici yazısını (örn. Mutfak/Tabut) anında ezme
+                    if (now - State.LastWorkTime) >= CONFIG_AI.IdleStatusDelay
+                        and (now - State.LastIdleTextTime) >= 1.5
+                    then
+                        State.LastIdleTextTime = now
+                        if not genv.AutoKitchen and not genv.AutoGuardBurn then
+                            updateUIStatus("Bekleniyor...")
+                        end
+                    end
+                    task.wait(CONFIG_AI.IdleTick)
+                end
+            end
+        end
+
+        if genv._AIOrchestratorToken == myToken then
+            MainLoopRunning = false
+            updateUIStatus("Durduruldu")
+        end
+    end
+
+    -- Orijinal triggerLoop imzası korunur: UI toggle butonları aynen çalışır
+    triggerLoop = function()
+        if not MainLoopRunning and hasAnyEnabled() then
+            task.spawn(startGuardLogicLoop)
+        end
+    end
 end
 
 -- ==========================================
