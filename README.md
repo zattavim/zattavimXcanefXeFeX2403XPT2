@@ -53,7 +53,7 @@
 
 1) Delete the Roblox
 
-2) Download the Arceus X latest version: https://spdmteam.com/index
+2) Download the Arceus X latest version: *https://spdmteam.com/index*
 
 3) Open Arceus X and enter the Squid Game X
 
