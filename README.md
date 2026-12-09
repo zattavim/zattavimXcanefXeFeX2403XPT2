@@ -33,6 +33,6 @@
 
 - Sometimes minor issues can occur in the kitchen features. To reset this, place the plate you have in an appropriate place and turn the automatic kitchen button off-on from the menu.
 
-- The aimbot is in beta version and is under development. We don't recommend using it often. Instead, you can use Arceus X's own aimbot feature.
+- The aimbot is in beta version and is under development. It’s not working at full capacity and may contain absurd errors. We don't recommend using it often. Instead, you can use Arceus X's own aimbot feature.
 
 - The script currently only supports the Turkish language, various languages will be added soon, new hack features are also included in this.
