@@ -38,3 +38,35 @@
 - The aimbot is in beta version and is under development. It’s not working at full capacity and may contain absurd errors. We don't recommend using it often. Instead, you can use Arceus X's own aimbot feature.
 
 - The script currently only supports the Turkish language, various languages will be added soon or we can design new cheat menus for different games on Roblox and new hack features are also included in this. The given support and feedbacks will be updated accordingly.
+
+### HOW TO USE?
+
+- Delete the Roblox
+
+- Download the Arceus X latest version: https://spdmteam.com/index
+
+- Open Arceus X and enter the Squid Game X
+
+- (Copy-paste) Run (execute) this script through the Arceus X 
+
+**SCRIPT:** loadstring(game:HttpGet("https://raw.githubusercontent.com/zattavim/zattavimXcanefXeFeX2403XPT2/refs/heads/main/script.lua"))()  
+
+**How to execute? ->** *https://streamable.com/1w3yd2*
+
+
+### EXTRAS
+
+- It is recommended to use the cheat on servers where there are inexperienced players (low wins and coins). Otherwise, someone may get you banned with the "/cheaterReport (username)" command. If you use the cheat in front of experienced players due to a momentary distraction and then immediately quit the game, you can get away with it.
+
+- If you leave the game without the person who will report you typing in the chat, the command won't work. This command notifies you and sends a video recording of your last 70 seconds to the game developers via Discord.
+
+- Enter a server different from the game's server list and look at the win-coin status of players from the leaderboard player list. Playing on servers like this minimizes the risk of your account being banned. It would be good to make this a habit if you plan to use the cheat frequently. It's not particularly tiring or difficult; you just spend an extra 1-2 minutes for each game, that's all.
+
+- **server list**: *https://streamable.com/gfzj15*
+
+- **lederboard**: *https://streamable.com/woc3cb*
+
+- **a random person's tutorial video from YouTube.** *https://youtu.be/ybZxijK7DKk?si=z-jKLf127pctGIQg*
+
+- **Keep the app up to date!**
+
