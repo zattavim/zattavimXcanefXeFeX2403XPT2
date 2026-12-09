@@ -23,13 +23,17 @@
 
 - Kitchen: Pickups potatoes and beefs, cooks them, and stores them
 
+- Teleport & Tween: The bot determines the movement mechanism between tasks
+
+- Status: Briefly shows what the scenario roughly does
+
 
 # NOTES
 
-- You need to be in the coffin room for the auto coffin feature. Press the button to activate it, and the bot will start working when you go to the coffin room from the in-game teleport menu.
+- You need to be in the coffin room for the auto coffin feature. Press the button to activate it, and the bot will start working when you go to the coffin room from the in-game teleport menu. Leave the feature on and after the game modes, teleport to the coffin room using the games own teleport menu. The automation will not work if you try to go there yourself.
 
 - Sometimes minor issues can occur in the kitchen features. To reset this, simply place the plate you have and toggle the auto kitchen button on and off from the menu.
 
 - The aimbot is in beta version and is under development.
 
-- The script currently only supports the Turkish language, various languages will be added soon. - New hack features are also included in this.
+- The script currently only supports the Turkish language, various languages will be added soon, new hack features are also included in this.
