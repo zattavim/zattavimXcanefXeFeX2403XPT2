@@ -31,7 +31,7 @@
 
 - You need to be in the coffin room for the auto coffin feature will work. Press the script menu button to activate it and the bot will start working when you go to the coffin room from the in-game teleport menu. Leave the feature on. The automation will not work if you try to go there yourself.
 
-- Sometimes minor issues can occur in the kitchen features. To reset this, simply place the plate you have and toggle the auto kitchen button on and off from the menu.
+- Sometimes minor issues can occur in the kitchen features. To reset this, place the plate you have in an appropriate place and turn the automatic kitchen button on-off from the menu.
 
 - The aimbot is in beta version and is under development. We don't recommend using it often. Instead, you can use Arceus X's own aimbot feature.
 
