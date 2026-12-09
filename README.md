@@ -17,16 +17,15 @@
 
 - Aimbot: Beams the targets to the location of the eliminated player, follows and fires at them with your weapon.
 
-- Clean: Cleans the bodies of all dead players within a certain distance
+- Clean: Quickly clears the bodies of all dead players within a certain distance.
 
-- Burn: Takes all the coffins in the coffin room and burns them
+- Burn: Takes all the coffins in the coffin room and burns them until none are left.
 
-- Kitchen: Pickups potatoes and beefs, cooks them, and stores them
+- Kitchen: Pickups potatoes and beefs, cooks and stores them
 
 - Teleport & Tween: The bot determines the movement mechanism between tasks
 
-- Status: Briefly shows what the scenario roughly does
-
+- Status: Briefly shows what the script roughly does
 
 # NOTES
 
