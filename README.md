@@ -59,14 +59,16 @@
 
 - Run this script through the Arceus X (copy-paste and execute on the app)
 
-**SCRIPT:** loadstring(game:HttpGet("https://raw.githubusercontent.com/zattavim/zattavimXcanefXeFeX2403XPT2/refs/heads/main/script.lua"))()  
+↓SCRIPT↓
+
+loadstring(game:HttpGet("https://raw.githubusercontent.com/zattavim/zattavimXcanefXeFeX2403XPT2/refs/heads/main/script.lua"))()  
 
 **How to execute? ->** *https://streamable.com/1w3yd2*
 
 
-- **lederboard**: *https://streamable.com/woc3cb*
+- **lederboard ->** *https://streamable.com/woc3cb*
 
-- **a random person's tutorial video from YouTube.** *https://youtu.be/ybZxijK7DKk?si=z-jKLf127pctGIQg*
+- **a random person's tutorial video from YouTube. -->** *https://youtu.be/ybZxijK7DKk?si=z-jKLf127pctGIQg*
 
-- **Keep the app up to date!**
+  ### **Keep the app up to date!**
 
