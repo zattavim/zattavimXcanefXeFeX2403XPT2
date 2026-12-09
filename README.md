@@ -15,7 +15,7 @@
 
 # DESCRIPTIONS
 
-- Aimbot: The eliminated player is teleported, locked, followed and shot
+- Aimbot: Beams the targets to the location of the eliminated player, follows them, and fires at them with your weapon.
 
 - Clean: Cleans the bodies of all dead players within a certain distance
 
@@ -34,6 +34,6 @@
 
 - Sometimes minor issues can occur in the kitchen features. To reset this, simply place the plate you have and toggle the auto kitchen button on and off from the menu.
 
-- The aimbot is in beta version and is under development.
+- The aimbot is in beta version and is under development. We don't recommend using it often. Instead, you can use Arceus X's own aimbot feature.
 
 - The script currently only supports the Turkish language, various languages will be added soon, new hack features are also included in this.
