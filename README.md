@@ -29,7 +29,7 @@
 
 # NOTES
 
-- You need to be in the coffin room for the auto coffin feature. Press the button to activate it, and the bot will start working when you go to the coffin room from the in-game teleport menu. Leave the feature on and after the game modes, teleport to the coffin room using the games own teleport menu. The automation will not work if you try to go there yourself.
+- You need to be in the coffin room for the auto coffin feature will work. Press the script menu button to activate it and the bot will start working when you go to the coffin room from the in-game teleport menu. Leave the feature on and after the game modes, teleport to the coffin room using the games own teleport menu. The automation will not work if you try to go there yourself.
 
 - Sometimes minor issues can occur in the kitchen features. To reset this, simply place the plate you have and toggle the auto kitchen button on and off from the menu.
 
