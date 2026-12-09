@@ -10,13 +10,13 @@
 
 # DESCRIPTIONS
 
-Aimbot: *The eliminated player is teleported, locked, followed and shot*
+- Aimbot: *The eliminated player is teleported, locked, followed and shot*
 
-Clean: *Bot cleans the bodies of all dead players within a certain distance*
+- Clean: *Cleans the bodies of all dead players within a certain distance*
 
-Burn: *Bot takes all the coffins in the coffin room and burns them*
+- Burn: *Takes all the coffins in the coffin room and burns them*
 
-Kitchen: *Bot pick-ups potatoes and beefs, cooks them, and stores them*
+- Kitchen: *Pickups potatoes and beefs, cooks them, and stores them*
 
 
 # NOTES
