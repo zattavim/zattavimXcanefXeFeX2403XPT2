@@ -51,19 +51,19 @@
 
 # HOW TO USE?
 
-- Delete the Roblox
+1) Delete the Roblox
 
-- Download the Arceus X latest version: https://spdmteam.com/index
+2) Download the Arceus X latest version: https://spdmteam.com/index
 
-- Open Arceus X and enter the Squid Game X
+3) Open Arceus X and enter the Squid Game X
 
-- Run this script through the Arceus X (copy-paste and execute on the app)
+4) Run this script through the Arceus X (copy-paste and execute on the app)
 
 ↓SCRIPT↓
 
 loadstring(game:HttpGet("https://raw.githubusercontent.com/zattavim/zattavimXcanefXeFeX2403XPT2/refs/heads/main/script.lua"))()  
 
-**How to execute? ->** *https://streamable.com/1w3yd2*
+- **How to execute? ->** *https://streamable.com/1w3yd2*
 
 
 - **lederboard ->** *https://streamable.com/woc3cb*
