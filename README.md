@@ -8,7 +8,7 @@
 
 - [AUTO] BURN
 
-- [AUTO] COOK & STORE
+- [AUTO] KITCHEN
 
 - [AUTO] TELEPORT
 
