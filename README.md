@@ -1,4 +1,4 @@
-**HİLE MENÜSÜ İÇERİĞİ**
+**CHEATING MENU FEATURES**
 
 1- AIMBOT
 
@@ -8,8 +8,8 @@
 
 4- AUTO WORK IN TO THE KITCHEN
 
-**NOTE:** Oto tabut görevi için coffin room'da olmanız gerekir. Butona basıp aktif hale getirin ve oyun içi teleport menüsünden coffin room'a gittiğinizde bot çalışmaya başlayacaktır.
+**NOTE:** You need to be in the coffin room for the auto coffin feature. Press the button to activate it, and the bot will start working when you go to the coffin room from the in-game teleport menu.
 
-**NOTE 2:** Bazen kitchen görevinde ufak sorunlar yaşanabiliyor bunu resetlemek için elinizdeki plate'yi yerleştirip menüden oto kitchen butonuna aç kapa yapmanız yeterli olacaktır.
+**NOTE 2:** Sometimes minor issues can occur in the kitchen features. To reset this, simply place the plate you have and toggle the auto kitchen button on and off from the menu.
 
-**NOTE 3:** Aimbot beta sürümünde olup geliştirilme aşamasındadır.
+**NOTE 3:** The aimbot is in beta version and is under development.
