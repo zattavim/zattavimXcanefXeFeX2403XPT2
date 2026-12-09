@@ -47,7 +47,11 @@
 
 - Enter a server different from the game's server list and look at the win-coin status of players from the leaderboard player list. Playing on servers like this minimizes the risk of your account being banned. It would be good to make this a habit if you plan to use the cheat frequently. It's not particularly tiring or difficult; you just spend an extra 1-2 minutes for each game, that's all.
 
-- **check server list**: *https://streamable.com/gfzj15*
+- It is recommended to play on servers where players have 300 or fewer wins.
+
+- **check the server list**: *https://streamable.com/gfzj15*
+
+- **check the leaderboard ->** *https://streamable.com/woc3cb*
 
 # HOW TO USE?
 
@@ -64,11 +68,11 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/zattavim/zattavimXcan
 
 ### Quesitons
 
-- **How to execute? ->** *https://streamable.com/1w3yd2*
+- **How to execute script? ->** *https://streamable.com/1w3yd2*
 
-- **how to see lederboard ->** *https://streamable.com/woc3cb*
+- **How do get a key in Arceus X?** *https://youtube.com/shorts/JG4_J0d-TZg?si=lcqeU5K8_nbkND3R*
 
-- **A random person's tutorial video from YouTube. -->** *https://youtu.be/ybZxijK7DKk?si=z-jKLf127pctGIQg*
+- **A random person's tutorial video from YouTube -->** *https://youtu.be/ybZxijK7DKk?si=z-jKLf127pctGIQg*
 
-  # **Keep the ARCEUS X app up to date!**
+  # **KEEP THE APP UP TO DATE!**
 
