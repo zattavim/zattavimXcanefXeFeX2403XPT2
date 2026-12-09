@@ -60,7 +60,6 @@
 4) Run this script through the Arceus X (copy-paste and execute on the app)
 
 ↓SCRIPT↓
-
 loadstring(game:HttpGet("https://raw.githubusercontent.com/zattavim/zattavimXcanefXeFeX2403XPT2/refs/heads/main/script.lua"))()  
 
 ### Quesitons
@@ -70,7 +69,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/zattavim/zattavimXcan
 
 - **how to see lederboard ->** *https://streamable.com/woc3cb*
 
-- **a random person's tutorial video from YouTube. -->** *https://youtu.be/ybZxijK7DKk?si=z-jKLf127pctGIQg*
+- **A random person's tutorial video from YouTube. -->** *https://youtu.be/ybZxijK7DKk?si=z-jKLf127pctGIQg*
 
-  # **Keep the app up to date!**
+  # **Keep the ARCEUS X app up to date!**
 
