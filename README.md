@@ -1,12 +1,12 @@
-**CHEATING MENU FEATURES**
+# CHEATING MENU FEATURES
 
-1- [BETA] AIMBOT (The eliminated player is teleported, locked, followed and shot)
+**1- *[BETA]* AIMBOT** (The eliminated player is teleported, locked, followed and shot)
 
-2- [AUTO] CLEAN THE DEAD BODIES
+**2- *[AUTO]* CLEAN THE DEAD BODIES**
 
-3- [AUTO] BURN THE COFFINS
+**3- *[AUTO]* BURN THE COFFINS**
 
-4- [AUTO] KITCHEN TASKS
+**4- *[AUTO]* KITCHEN TASKS**
 
 **NOTE:** You need to be in the coffin room for the auto coffin feature. Press the button to activate it, and the bot will start working when you go to the coffin room from the in-game teleport menu.
 
