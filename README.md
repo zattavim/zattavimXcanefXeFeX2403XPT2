@@ -29,7 +29,7 @@
 
 - Status: Briefly shows what the script roughly does
 
-### INFORMINGS
+### INFOS
 
 - You need to be in the coffin room for the auto coffin feature will work. Press the script menu button to activate it and the bot will start working when you go to the coffin room from the in-game teleport menu. Leave the feature on. The automation will not work if you try to go there yourself.
 
