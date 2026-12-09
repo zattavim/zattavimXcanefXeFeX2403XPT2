@@ -47,13 +47,13 @@
 
 - Enter a server different from the game's server list and look at the win-coin status of players from the leaderboard player list. Playing on servers like this minimizes the risk of your account being banned. It would be good to make this a habit if you plan to use the cheat frequently. It's not particularly tiring or difficult; you just spend an extra 1-2 minutes for each game, that's all.
 
-- **server list**: *https://streamable.com/gfzj15*
+- **check server list**: *https://streamable.com/gfzj15*
 
 # HOW TO USE?
 
 1) Delete the Roblox
 
-2) Download the Arceus X latest version: *https://spdmteam.com/index*
+2) Download the Arceus X latest version: *https://spdmteam.com*
 
 3) Open Arceus X and enter the Squid Game X
 
@@ -65,7 +65,6 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/zattavim/zattavimXcan
 ### Quesitons
 
 - **How to execute? ->** *https://streamable.com/1w3yd2*
-
 
 - **how to see lederboard ->** *https://streamable.com/woc3cb*
 
