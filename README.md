@@ -1,6 +1,6 @@
 # CHEATING MENU FEATURES
 
-**1- *[BETA]* AIMBOT** (The eliminated player is teleported, locked, followed and shot)
+**1- __*[BETA]*__ AIMBOT** (The eliminated player is teleported, locked, followed and shot)
 
 **2- *[AUTO]* CLEAN THE DEAD BODIES**
 
