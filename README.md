@@ -35,4 +35,4 @@
 
 - The aimbot is in beta version and is under development. It’s not working at full capacity and may contain absurd errors. We don't recommend using it often. Instead, you can use Arceus X's own aimbot feature.
 
-- The script currently only supports the Turkish language, various languages will be added soon, new hack features are also included in this.
+- The script currently only supports the Turkish language, various languages will be added soon, new hack features are also included in this. The given support and feedback will be updated accordingly. I am one of the rare people who offer these services for free and keyless. You can appreciate me <3.
