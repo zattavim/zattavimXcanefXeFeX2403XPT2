@@ -1,4 +1,4 @@
-# MENU FEATURES
+# FEATURES
 
 **- [BETA] AIMBOT**
 
@@ -8,7 +8,7 @@
 
 **- [AUTO] KITCHEN TASKS**
 
--------------------------------------------------------------------------
+# DESCRIPTIONS
 
 Aimbot: *The eliminated player is teleported, locked, followed and shot*
 
