@@ -15,11 +15,11 @@
 
 # DESCRIPTIONS
 
-- Aimbot: Beams the targets to the location of the eliminated player, follows and fires at them with your weapon.
+- Aimbot: Beams the targets to the location of the eliminated player, follows and fires at them with your weapon
 
-- Clean: Quickly clears the bodies of all dead players within a certain distance.
+- Clean: Quickly clears the bodies of all dead players within a certain distance
 
-- Burn: Takes all the coffins in the coffin room and burns them until none are left.
+- Burn: Takes all the coffins in the coffin room and burns them until none are left
 
 - Kitchen: Pickups potatoes and beefs, cooks and stores them
 
