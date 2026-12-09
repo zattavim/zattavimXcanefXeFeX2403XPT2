@@ -15,7 +15,7 @@
 
 # DESCRIPTIONS
 
-- Aimbot: Beams the targets to the location of the eliminated player, follows them, and fires at them with your weapon.
+- Aimbot: Beams the targets to the location of the eliminated player, follows and fires at them with your weapon.
 
 - Clean: Cleans the bodies of all dead players within a certain distance
 
