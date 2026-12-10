@@ -20,7 +20,7 @@ local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
 pcall(function()
     StarterGui:SetCore("SendNotification", {
         Title = "Guard V3.8 Active",
-        Text = "The Coffin Room boundaries were narrowed and a Height (Floor) control was added.",
+        Text = "The Coffin Room boundaries were narrowed and a Height control was added.",
         Duration = 5
     })
 end)
