@@ -1,6 +1,5 @@
 -- ==========================================
--- ROBLOX SQUID GAME X - KORUMA (GUARD) V38
--- (Daraltılmış Coffin Room Radarı + %100 İsabet)
+-- ROBLOX SQUID GAME X - GUARD V3.8
 -- ==========================================
 if not game:IsLoaded() then game.Loaded:Wait() end
 task.wait(1)
@@ -20,8 +19,8 @@ local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
 
 pcall(function()
     StarterGui:SetCore("SendNotification", {
-        Title = "Guard V38 Aktif",
-        Text = "Coffin Room sınırları daraltıldı ve Yükseklik(Kat) kontrolü eklendi.",
+        Title = "Guard V3.8 Active",
+        Text = "The Coffin Room boundaries were narrowed and a Height (Floor) control was added.",
         Duration = 5
     })
 end)
@@ -74,7 +73,7 @@ local IsMoving = false
 -- ARAYÜZ (GUI)
 -- ==========================================
 local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "SGX_Guard_V38_" .. tostring(math.random(100, 999))
+ScreenGui.Name = "SGX_Guard_V3.8_" .. tostring(math.random(100, 999))
 ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 ScreenGui.IgnoreGuiInset = true
@@ -143,7 +142,7 @@ local TitleLabel = Instance.new("TextLabel")
 TitleLabel.Size = UDim2.new(1, -75, 1, 0)
 TitleLabel.Position = UDim2.new(0, 12, 0, 0)
 TitleLabel.BackgroundTransparency = 1
-TitleLabel.Text = "SQUID GAME X | Koruma V38"
+TitleLabel.Text = "Squid Game X | Guard V3.8"
 TitleLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
 TitleLabel.Font = Enum.Font.GothamBold
 TitleLabel.TextSize = 12
@@ -164,7 +163,7 @@ local StatusLabel = Instance.new("TextLabel")
 StatusLabel.Size = UDim2.new(1, -24, 0, 30)
 StatusLabel.Position = UDim2.new(0, 12, 0, 46)
 StatusLabel.BackgroundColor3 = Color3.fromRGB(28, 31, 40)
-StatusLabel.Text = " Durum: V38 Bekliyor..."
+StatusLabel.Text = " Status: V3.8 Pending..."
 StatusLabel.TextColor3 = Color3.fromRGB(255, 205, 85)
 StatusLabel.Font = Enum.Font.GothamBold
 StatusLabel.TextSize = 11
@@ -173,14 +172,14 @@ StatusLabel.Parent = MainFrame
 Instance.new("UICorner", StatusLabel).CornerRadius = UDim.new(0, 8)
 
 local function updateUIStatus(text)
-    if StatusLabel then StatusLabel.Text = " Durum: " .. text end
+    if StatusLabel then StatusLabel.Text = " State: " .. text end
 end
 
 local ExecBtn = Instance.new("TextButton")
 ExecBtn.Size = UDim2.new(1, -24, 0, 36)
 ExecBtn.Position = UDim2.new(0, 12, 0, 86)
 ExecBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 60)
-ExecBtn.Text = "1. OTO-İNFAZ (100% İSABET): KAPALI"
+ExecBtn.Text = "1. AIMBOT: OFF"
 ExecBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 ExecBtn.Font = Enum.Font.GothamBold
 ExecBtn.TextSize = 11
@@ -191,7 +190,7 @@ local CleanBtn = Instance.new("TextButton")
 CleanBtn.Size = UDim2.new(1, -24, 0, 36)
 CleanBtn.Position = UDim2.new(0, 12, 0, 128)
 CleanBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 60)
-CleanBtn.Text = "2. BÖLGESEL BEDEN TEMİZLİĞİ: KAPALI"
+CleanBtn.Text = "2. AUTO CLEAN: OFF"
 CleanBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 CleanBtn.Font = Enum.Font.GothamBold
 CleanBtn.TextSize = 12
@@ -202,7 +201,7 @@ local BurnBtn = Instance.new("TextButton")
 BurnBtn.Size = UDim2.new(1, -24, 0, 36)
 BurnBtn.Position = UDim2.new(0, 12, 0, 170)
 BurnBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 60)
-BurnBtn.Text = "3. OTO TABUT (V38 SIRALI DÖNGÜ): KAPALI"
+BurnBtn.Text = "3. AUTO COFFIN: OFF"
 BurnBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 BurnBtn.Font = Enum.Font.GothamBold
 BurnBtn.TextSize = 11
@@ -213,7 +212,7 @@ local KitchenBtn = Instance.new("TextButton")
 KitchenBtn.Size = UDim2.new(1, -24, 0, 36)
 KitchenBtn.Position = UDim2.new(0, 12, 0, 212)
 KitchenBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 60)
-KitchenBtn.Text = "4. KITCHEN OTO-FARM (ZEKİ YAPAY ZEKA): KAPALI"
+KitchenBtn.Text = "4. AUTO KITCHEN: OFF"
 KitchenBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 KitchenBtn.Font = Enum.Font.GothamBold
 KitchenBtn.TextSize = 10
@@ -224,7 +223,7 @@ local ModeBtn = Instance.new("TextButton")
 ModeBtn.Size = UDim2.new(1, -24, 0, 32)
 ModeBtn.Position = UDim2.new(0, 12, 0, 258)
 ModeBtn.BackgroundColor3 = Color3.fromRGB(45, 50, 64)
-ModeBtn.Text = "Hareket: Tween (Akıcı)"
+ModeBtn.Text = "Mode: Tween"
 ModeBtn.TextColor3 = Color3.fromRGB(230, 235, 245)
 ModeBtn.Font = Enum.Font.GothamBold
 ModeBtn.TextSize = 11
@@ -670,7 +669,7 @@ do
 end
 
 -- ==========================================
--- GÖREV 1:
+-- GÖREV 1: AIMBOT
 -- ==========================================
 local function equipWeapon()
     local _, _, humanoid = getCharacterParts()
@@ -710,12 +709,12 @@ local function checkAndExecuteTargets()
     
     if targetChar then
         local weapon = equipWeapon()
-        if not weapon then updateUIStatus("Silah Aranıyor..."); return false end
+        if not weapon then updateUIStatus("Gun is being searched..."); return false end
         task.wait(0.2) 
         
         local _, rootPart, humanoid = getCharacterParts()
         if rootPart then
-            updateUIStatus("İnfaz Ediliyor: " .. targetChar.Name)
+            updateUIStatus("Being Killed. " .. targetChar.Name)
             local execStartTime = os.clock()
             local executed = false
             
@@ -723,7 +722,7 @@ local function checkAndExecuteTargets()
             local tRoot = targetChar:FindFirstChild("HumanoidRootPart") or targetChar:FindFirstChild("Head")
             if not tRoot then return false end
 
-            -- 1. Hitbox'ı aşırı büyütme (7 birim mesafede içine girmemek için max 4-5 yap)
+            -- 1. Hitbox'ı aşırı büyütme
             
            local origSize = tRoot.Size
             local origTrans = tRoot.Transparency
@@ -731,7 +730,7 @@ local function checkAndExecuteTargets()
             local origMouseBehavior = UserInputService.MouseBehavior
 
             pcall(function()
-                tRoot.Size = Vector3.new(4, 4, 4)
+                tRoot.Size = Vector3.new(5, 5, 5)
                 tRoot.Transparency = 1
                 -- Oyunun kamerasını devre dışı bırak ve fareyi ekranın tam ortasına kilitle
                 if Camera then Camera.CameraType = Enum.CameraType.Scriptable end
@@ -944,7 +943,7 @@ do
                 return false
             end
 
-            setCleanStatus("Temizlik Zeka: Hızlı Beden Temizliği...", attempt == 1)
+            setCleanStatus("Fast Body Cleaning...", attempt == 1)
 
             local dist = (root.Position - targetPos).Magnitude
             local mustMove = (CleanAI.LastPrompt ~= prompt) or (dist > CleanAI.SamePromptSkipDist)
@@ -1034,8 +1033,6 @@ do
         return smartCleanInteract(bodyPrompt)
     end
 end
-
--- ==========================================
 -- ==========================================
 -- GÖREV 3: AKILLI TABUT (AI v3 - KARARLI & TEK-LOCAL)
 -- ==========================================
@@ -1394,7 +1391,7 @@ do
         if not genv.AutoGuardBurn then return false end
 
         if os.clock() < CoffinAI.CooldownUntil then
-            setCoffinStatus("Tabut Zeka: Kısa toparlanma bekleniyor...")
+            setCoffinStatus("Short recovery expected...")
             return false
         end
 
@@ -1404,7 +1401,7 @@ do
         -- Kati Coffin Room Kontrolü (Ana döngüyü kilitlemeden)
         if not isInCoffinRoom(myRoot) then
             if not genv.AutoKitchen then
-                setCoffinStatus("Uyarı: Coffin Room'da olmalısınız!")
+                setCoffinStatus("WARNING: You must be in the Coffin Room!")
             end
             return false
         end
@@ -1430,13 +1427,13 @@ do
         if CoffinData.State == "PICKUP" then
             local coffinPrompt = getPrompt(CONFIG.CoffinKeywords, CONFIG.CoffinBlacklist, false)
             if isPromptValid(coffinPrompt, char) then
-                if smartCoffinInteract(coffinPrompt, "Tabut Zeka: 1. Adım - Tabut Alınıyor...", "PICKUP") then
+                if smartCoffinInteract(coffinPrompt, "The coffin is purchased...", "PICKUP") then
                     setCoffinState("WALK_TO_OVEN")
                     return true
                 end
                 return false
             else
-                setCoffinStatus("Tabut Zeka: Yeni tabut bekleniyor/aranıyor...")
+                setCoffinStatus("New coffin is awaited/searched for...")
                 return false
             end
         end
@@ -1447,7 +1444,7 @@ do
         if CoffinData.State == "WALK_TO_OVEN" then
             local ovenPos = resolveOvenPosition(char, myRoot)
             if not ovenPos then
-                setCoffinStatus("Tabut Zeka: Fırın konumu aranıyor...")
+                setCoffinStatus("Oven location search...")
                 if carrying == false then
                     setCoffinState("PICKUP")
                 end
@@ -1457,7 +1454,7 @@ do
             local distToOven = (myRoot.Position - ovenPos).Magnitude
             local arrived = true
             if distToOven > 3.0 then
-                setCoffinStatus("Tabut Zeka: 2. Adım - Fırına Yürünüyor...", true)
+                setCoffinStatus("Walking to the oven...", true)
                 arrived = moveToPosition(ovenPos, 0.8)
             end
 
@@ -1496,7 +1493,7 @@ do
                     CoffinAI.CachedOvenPos = pPos
                 end
 
-                if smartCoffinInteract(burnPrompt, "Tabut Zeka: 3. Adım - Fırına Atılıyor...", "BURN") then
+                if smartCoffinInteract(burnPrompt, "Thrown into the oven...", "BURN") then
                     setCoffinState("PICKUP")
                     return true
                 end
@@ -1575,7 +1572,7 @@ do
     -- Yalnızca kesin olarak ayırt edici Tool isimleri
     local STRICT_TOOL_RULES = {
         Beef = {
-            include = { "beef", "meat", "et" },
+            include = { "beef" },
             exclude = { "cooked", "ready", "hazir", "potato", "patates" },
         },
         Potato = {
@@ -1924,13 +1921,13 @@ do
 
         if pickPotatoFirst then
             return {
-                { prompt = potato, flag = "HasPotato", key = "Potato", label = "Zeka: Patates Alınıyor..." },
-                { prompt = beef,   flag = "HasBeef",   key = "Beef",   label = "Zeka: Et Alınıyor..." },
+                { prompt = potato, flag = "HasPotato", key = "Potato", label = "Potatoes are being taken..." },
+                { prompt = beef,   flag = "HasBeef",   key = "Beef",   label = "Beef are being taken..." },
             }
         else
             return {
-                { prompt = beef,   flag = "HasBeef",   key = "Beef",   label = "Zeka: Et Alınıyor..." },
-                { prompt = potato, flag = "HasPotato", key = "Potato", label = "Zeka: Patates Alınıyor..." },
+                { prompt = beef,   flag = "HasBeef",   key = "Beef",   label = "Beef are being taken..." },
+                { prompt = potato, flag = "HasPotato", key = "Potato", label = "Potatoes are being taken..." },
             }
         end
     end
@@ -1944,14 +1941,14 @@ do
         KitchenAI.LastPrompt = nil
         KitchenAI.FlipOrder = not KitchenAI.FlipOrder
         syncToolInventory(char)
-        setKitchenStatus("Zeka: Eksik malzeme algılandı, malzemeler yenileniyor...", true)
+        setKitchenStatus("Shortage of materials detected, materials are being replenished...", true)
     end
 
     checkAndKitchenFarm = function()
         if not genv.AutoKitchen then return false end
 
         if os.clock() < KitchenAI.CooldownUntil then
-            setKitchenStatus("Zeka: Kısa toparlanma bekleniyor...")
+            setKitchenStatus("A short recovery is expected...")
             return false
         end
 
@@ -1967,7 +1964,7 @@ do
 
         if KitchenAI.HasReadyFood then
             if isPromptValid(store, char) then
-                if smartInteract(store, "Zeka: Eldeki Yemek Depolanıyor...", false, 0.35, nil) then
+                if smartInteract(store, "Food is being stored...", false, 0.35, nil) then
                     KitchenAI.HasReadyFood = false
                     KitchenAI.StoreFailCount = 0
                     return true
@@ -1980,7 +1977,7 @@ do
                 end
                 return false
             else
-                setKitchenStatus("Zeka: Elde yemek var ama depo dolu/bulunamadı!")
+                setKitchenStatus("There is food in stock but the warehouse is full or could not be found!")
                 return false
             end
         end
@@ -1988,14 +1985,14 @@ do
         local readyFood = getPrompt(CONFIG.KitchenReadyKeywords, CONFIG.KitchenBlacklist, false)
         if isPromptValid(readyFood, char) then
             if isPromptValid(store, char) then
-                if smartInteract(readyFood, "Zeka: Hazır Yemek Alınıyor...", true, 0.4, "ReadyFood") then
+                if smartInteract(readyFood, "Ready to eat meal is being purchased...", true, 0.4, "ReadyFood") then
                     KitchenAI.HasReadyFood = true
 
                     if not isPromptValid(store, char) then
                         store = getPrompt(CONFIG.KitchenStoreKeywords, CONFIG.KitchenBlacklist, false)
                     end
 
-                    if isPromptValid(store, char) and smartInteract(store, "Zeka: Yemek Depolanıyor...", false, 0.35, nil) then
+                    if isPromptValid(store, char) and smartInteract(store, "Food is being stored...", false, 0.35, nil) then
                         KitchenAI.HasReadyFood = false
                         KitchenAI.StoreFailCount = 0
                         return true
@@ -2008,7 +2005,7 @@ do
                     return false
                 end
             else
-                setKitchenStatus("Zeka: Hazır yemek var fakat depo uygun değil!")
+                setKitchenStatus("There is ready-made food but the warehouse is not suitable!")
             end
         end
 
@@ -2019,7 +2016,7 @@ do
 
         if KitchenAI.HasBeef and KitchenAI.HasPotato then
             if isPromptValid(stove, char) then
-                if smartInteract(stove, "Zeka: Eldeki Malzemeler Ocağa Koyuluyor...", true, 0.55, nil) then
+                if smartInteract(stove, "The ingredients are put on the stove...", true, 0.55, nil) then
                     KitchenAI.HasBeef = false
                     KitchenAI.HasPotato = false
                     KitchenAI.HasReadyFood = false
@@ -2029,7 +2026,7 @@ do
                     handleStoveRejection(char)
                 end
             else
-                setKitchenStatus("Zeka: Malzemeler hazır, boş ocak bekleniyor...")
+                setKitchenStatus("The ingredients are ready, the empty stove is waiting...")
             end
             return false
         end
@@ -2048,9 +2045,9 @@ do
             if not KitchenAI.HasBeef and not KitchenAI.HasPotato then
                 tasks = getOptimalIngredientOrder(myRoot.Position, beef, potato, stovePos) or {}
             elseif not KitchenAI.HasBeef then
-                table.insert(tasks, { prompt = beef, flag = "HasBeef", key = "Beef", label = "Zeka: Eksik Et Alınıyor..." })
+                table.insert(tasks, { prompt = beef, flag = "HasBeef", key = "Beef", label = "Insufficient beef is being purchased..." })
             elseif not KitchenAI.HasPotato then
-                table.insert(tasks, { prompt = potato, flag = "HasPotato", key = "Potato", label = "Zeka: Eksik Patates Alınıyor..." })
+                table.insert(tasks, { prompt = potato, flag = "HasPotato", key = "Potato", label = "Insufficient potatoes is being purchased..." })
             end
 
             for _, item in ipairs(tasks) do
@@ -2073,7 +2070,7 @@ do
             end
 
             if isPromptValid(stove, char) then
-                if smartInteract(stove, "Zeka: Ocağa Koyuluyor...", true, 0.55, nil) then
+                if smartInteract(stove, "Put on the stove...", true, 0.55, nil) then
                     KitchenAI.HasBeef = false
                     KitchenAI.HasPotato = false
                     KitchenAI.HasReadyFood = false
@@ -2083,7 +2080,7 @@ do
                     handleStoveRejection(char)
                 end
             else
-                setKitchenStatus("Zeka: Hedef ocak doldu, yeni boş ocak bekleniyor...")
+                setKitchenStatus("The target stove is full, a new empty stove is expected...")
             end
             return false
         end
@@ -2092,15 +2089,15 @@ do
         -- 3. DURUM: BEKLEME RAPORLAMASI
         -- ==========================================
         if not beefReady and not potatoReady then
-            setKitchenStatus("Zeka: Et ve Patates kalmadı, yenilenmesi bekleniyor...")
+            setKitchenStatus("There are no potatoes and beef, waiting...")
         elseif not beefReady then
-            setKitchenStatus("Zeka: Et kalmadı, bekleniyor...")
+            setKitchenStatus("There are no beef left, waiting...")
         elseif not potatoReady then
-            setKitchenStatus("Zeka: Patates kalmadı, bekleniyor...")
+            setKitchenStatus("There are no potatoes left, waiting...")
         elseif not isPromptValid(stove, char) then
-            setKitchenStatus("Zeka: Tüm ocaklar dolu, yemeklerin pişmesi bekleniyor...")
+            setKitchenStatus("All the stoves are full, waiting for the food to cook...")
         else
-            setKitchenStatus("Zeka: Yeni mutfak eylemi bekleniyor...")
+            setKitchenStatus("New kitchen action expected...")
         end
 
         return false
@@ -2390,7 +2387,7 @@ do
             if State.LockedTaskId == taskObj.id then
                 State.LockedTaskId = nil
             end
-            warn(string.format("[AI Orchestrator] %s hatası (%d): %s", taskObj.name, taskObj.errorCount, tostring(didWork)))
+            warn(string.format("[AI Orchestrator] %s error (%d): %s", taskObj.name, taskObj.errorCount, tostring(didWork)))
             return false
         end
 
@@ -2457,7 +2454,7 @@ do
                     then
                         State.LastIdleTextTime = now
                         if not genv.AutoKitchen and not genv.AutoGuardBurn then
-                            updateUIStatus("Bekleniyor...")
+                            updateUIStatus("Waiting...")
                         end
                     end
                     task.wait(CONFIG_AI.IdleTick)
@@ -2467,7 +2464,7 @@ do
 
         if genv._AIOrchestratorToken == myToken then
             MainLoopRunning = false
-            updateUIStatus("Durduruldu")
+            updateUIStatus("Stopped")
         end
     end
 
@@ -2487,14 +2484,14 @@ CloseBtn.Activated:Connect(function() MainFrame.Visible = false end)
 
 ExecBtn.Activated:Connect(function()
     genv.AutoGuardExecute = not genv.AutoGuardExecute
-    if genv.AutoGuardExecute then ExecBtn.BackgroundColor3 = Color3.fromRGB(46, 170, 95); ExecBtn.Text = "1. OTO-İNFAZ (100% İSABET): AÇIK"; triggerLoop()
-    else ExecBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 60); ExecBtn.Text = "1. OTO-İNFAZ (100% İSABET): KAPALI" end
+    if genv.AutoGuardExecute then ExecBtn.BackgroundColor3 = Color3.fromRGB(46, 170, 95); ExecBtn.Text = "1. AIMBOT: ON"; triggerLoop()
+    else ExecBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 60); ExecBtn.Text = "1. AIMBOT: OFF" end
 end)
 
 CleanBtn.Activated:Connect(function()
     genv.AutoGuardClean = not genv.AutoGuardClean
-    if genv.AutoGuardClean then CleanBtn.BackgroundColor3 = Color3.fromRGB(46, 170, 95); CleanBtn.Text = "2. BÖLGESEL BEDEN TEMİZLİĞİ: AÇIK"; triggerLoop()
-    else CleanBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 60); CleanBtn.Text = "2. BÖLGESEL BEDEN TEMİZLİĞİ: KAPALI" end
+    if genv.AutoGuardClean then CleanBtn.BackgroundColor3 = Color3.fromRGB(46, 170, 95); CleanBtn.Text = "2. AUTO CLEAN: ON"; triggerLoop()
+    else CleanBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 60); CleanBtn.Text = "2. AUTO CLEAN: OFF" end
 end)
 
 BurnBtn.Activated:Connect(function()
@@ -2502,11 +2499,11 @@ BurnBtn.Activated:Connect(function()
     if genv.AutoGuardBurn then 
         CoffinData.State = "PICKUP"
         BurnBtn.BackgroundColor3 = Color3.fromRGB(46, 170, 95); 
-        BurnBtn.Text = "3. OTO TABUT (V38 SIRALI DÖNGÜ): AÇIK"; 
+        BurnBtn.Text = "3. AUTO COFFIN: ON"; 
         triggerLoop()
     else 
         BurnBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 60); 
-        BurnBtn.Text = "3. OTO TABUT (V38 SIRALI DÖNGÜ): KAPALI" 
+        BurnBtn.Text = "3. AUTO COFFIN: OFF" 
     end
 end)
 
@@ -2514,19 +2511,19 @@ KitchenBtn.Activated:Connect(function()
     genv.AutoKitchen = not genv.AutoKitchen
     if genv.AutoKitchen then 
         KitchenBtn.BackgroundColor3 = Color3.fromRGB(46, 170, 95)
-        KitchenBtn.Text = "4. KITCHEN OTO-FARM (ZEKİ YAPAY ZEKA): AÇIK"
+        KitchenBtn.Text = "4. AUTO KITCHEN: ON"
         triggerLoop()
     else 
         KitchenBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 60)
-        KitchenBtn.Text = "4. KITCHEN OTO-FARM (ZEKİ YAPAY ZEKA): KAPALI" 
+        KitchenBtn.Text = "4. AUTO KITCHEN: OFF" 
     end
 end)
 
 ModeBtn.Activated:Connect(function()
     if CONFIG.MovementMode == "Tween" then 
-        CONFIG.MovementMode = "Teleport"; ModeBtn.Text = "Hareket: Teleport"
+        CONFIG.MovementMode = "Teleport"; ModeBtn.Text = "Mod: Teleport"
     else 
-        CONFIG.MovementMode = "Tween"; ModeBtn.Text = "Hareket: Tween" 
+        CONFIG.MovementMode = "Tween"; ModeBtn.Text = "Mod: Tween" 
     end
 end)
 
