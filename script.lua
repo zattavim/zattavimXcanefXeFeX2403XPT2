@@ -232,7 +232,6 @@ Instance.new("UICorner", ModeBtn).CornerRadius = UDim.new(0, 8)
 
 -- ==========================================
 -- ÇEKİRDEK MOTOR V2: PROMPT ÖNBELLEĞİ, RADAR VE HAREKET
--- (isSafePos -> firePrompt arasındaki tüm bloğun yerine yapıştırın)
 -- ==========================================
 local isSafePos, getPromptPos, getPrompt, getOvenPrompt, isInCoffinRoom, getCharacterParts, moveToPosition, firePrompt
 do
