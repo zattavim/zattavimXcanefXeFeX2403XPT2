@@ -61,7 +61,7 @@
 
 3) Open Arceus X and enter the Squid Game X
 
-4) Run this script through the Arceus X (copy-paste and execute on the app)
+4) Execute this script through the Arceus X (copy-paste and run on the app)
 
 ↓SCRIPT↓
 loadstring(game:HttpGet("https://raw.githubusercontent.com/zattavim/zattavimXcanefXeFeX2403XPT2/refs/heads/main/script.lua"))()  
