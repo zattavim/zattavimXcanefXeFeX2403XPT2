@@ -51,7 +51,7 @@
 
 - **check the server list -->** *https://youtu.be/vEH-H3v8tSo?si=YuopIuyO_UFOHnUM*
 
-- **check the leaderboard -->** *https://streamable.com/woc3cb*
+- **check the leaderboard -->** *https://youtube.com/shorts/8ten2GP4fYI?si=GjhrpF4X516VjgGw*
 
 # HOW TO USE?
 
@@ -68,11 +68,11 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/zattavim/zattavimXcan
 
 # Quesitons
 
-- **How to execute script? -->** *https://streamable.com/1w3yd2*
+- **How to execute script? -->** *https://youtu.be/k5NzBFvsNAo?si=EASjmgBa-BDdTwcb*
 
 - **How do I get a key in Arceus X? -->** *https://youtube.com/shorts/JG4_J0d-TZg?si=lcqeU5K8_nbkND3R*
 
-- **Random use of the application -->** *https://youtu.be/ybZxijK7DKk?si=z-jKLf127pctGIQg*
+- **Random use of the application -->** *https://youtu.be/ybZxijK7DKk?si=z-jKLf127pctGIQg* *https://youtu.be/jYEheNVuY9A?si=WEvtQKql9mJ061vK* 
 
  ### **KEEP THE APP UP TO DATE!**
 
