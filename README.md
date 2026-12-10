@@ -49,7 +49,7 @@
 
 - It is recommended to play on servers where players have 300 or fewer wins.
 
-- **check the server list -->** *https://streamable.com/gfzj15*
+- **check the server list -->** *https://youtu.be/vEH-H3v8tSo?si=YuopIuyO_UFOHnUM*
 
 - **check the leaderboard -->** *https://streamable.com/woc3cb*
 
