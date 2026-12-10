@@ -26,7 +26,7 @@
 
 - Teleport & Tween: The bot determines the movement mechanism between tasks
 
-- Status: Briefly shows what the script roughly does
+- Status Indicator: Briefly shows what the script roughly does
 
 ### INFORMATIONS
 
