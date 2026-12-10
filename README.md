@@ -46,7 +46,7 @@
 
 - Enter a server different from the game's server list and look at the win-coin status of players from the leaderboard player list. Playing on servers like this minimizes the risk of your account being banned. It would be good to make this a habit if you plan to use the cheat frequently. It's not particularly tiring or difficult; you just spend an extra 1-2 minutes for each game, that's all.
 
-- It is recommended to play on servers where players have --> 300 or fewer wins.
+- It is recommended to play on servers where players have --> **300 or fewer wins.**
 
 - **check the server list -->** *https://youtu.be/vEH-H3v8tSo?si=YuopIuyO_UFOHnUM*
 
