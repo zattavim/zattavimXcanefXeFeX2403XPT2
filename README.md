@@ -14,19 +14,6 @@
 
 - [AUTO] STATUS INDICATOR
 
-# HOW TO USE?
-
-1) Delete the Roblox
-
-2) Download the Arceus X latest version: *https://spdmteam.com*
-
-3) Open Arceus X and enter the Squid Game X
-
-4) Execute this script through the Arceus X (copy-paste and run on the app)
-
-↓SCRIPT↓
-loadstring(game:HttpGet("https://raw.githubusercontent.com/zattavim/zattavimXcanefXeFeX2403XPT2/refs/heads/main/script.lua"))()  
-
 ### DESCRIPTIONS
 
 - Aimbot: Beams the targets to the location of the eliminated player, follows and fires at them with your weapon
@@ -64,6 +51,20 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/zattavim/zattavimXcan
 - **check the server list -->** *https://youtu.be/vEH-H3v8tSo?si=YuopIuyO_UFOHnUM*
 
 - **check the leaderboard -->** *https://youtube.com/shorts/8ten2GP4fYI?si=GjhrpF4X516VjgGw*
+
+# How To Use?
+
+1) Delete the Roblox
+
+2) Download the Arceus X latest version: *https://spdmteam.com*
+
+3) Open Arceus X and enter the Squid Game X
+
+4) Execute this script through the Arceus X (copy-paste and run on the app)
+
+↓SCRIPT↓
+loadstring(game:HttpGet("https://raw.githubusercontent.com/zattavim/zattavimXcanefXeFeX2403XPT2/refs/heads/main/script.lua"))()  
+
 
 # Quesitons
 
