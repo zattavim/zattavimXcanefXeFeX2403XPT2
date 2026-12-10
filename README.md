@@ -1,19 +1,5 @@
 # ROBLOX SQUID GAME X - GUARD HACK MENU
 
-# HOW TO USE?
-
-1) Delete the Roblox
-
-2) Download the Arceus X latest version: *https://spdmteam.com*
-
-3) Open Arceus X and enter the Squid Game X
-
-4) Execute this script through the Arceus X (copy-paste and run on the app)
-
-↓SCRIPT↓
-loadstring(game:HttpGet("https://raw.githubusercontent.com/zattavim/zattavimXcanefXeFeX2403XPT2/refs/heads/main/script.lua"))()  
-
-
 ### FEATURES
 
 - [BETA] AIMBOT
@@ -28,6 +14,18 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/zattavim/zattavimXcan
 
 - [AUTO] STATUS INDICATOR
 
+# HOW TO USE?
+
+1) Delete the Roblox
+
+2) Download the Arceus X latest version: *https://spdmteam.com*
+
+3) Open Arceus X and enter the Squid Game X
+
+4) Execute this script through the Arceus X (copy-paste and run on the app)
+
+↓SCRIPT↓
+loadstring(game:HttpGet("https://raw.githubusercontent.com/zattavim/zattavimXcanefXeFeX2403XPT2/refs/heads/main/script.lua"))()  
 
 ### DESCRIPTIONS
 
