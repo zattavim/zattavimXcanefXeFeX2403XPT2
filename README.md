@@ -63,7 +63,7 @@
 4) Execute this script through the Arceus X (copy-paste and run on the app)
 
 ↓SCRIPT↓
-loadstring(game:HttpGet("https://raw.githubusercontent.com/zattavim/zattavimXcanefXeFeX2403XPT2/refs/heads/main/script.lua"))()  
+**loadstring(game:HttpGet("https://raw.githubusercontent.com/zattavim/zattavimXcanefXeFeX2403XPT2/refs/heads/main/script.lua"))()**
 
 
 # Quesitons
