@@ -72,13 +72,13 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/zattavim/zattavimXcan
 
 - **How do I get a key in Arceus X? -->** *https://youtube.com/shorts/JG4_J0d-TZg?si=lcqeU5K8_nbkND3R*
 
-- ↓**Random uses of the application**↓
+- ↓ **How do I us the app**? ↓
 
-*https://youtu.be/ybZxijK7DKk?si=z-jKLf127pctGIQg* 
+- *https://youtu.be/ybZxijK7DKk?si=z-jKLf127pctGIQg* 
 
-*https://youtu.be/jYEheNVuY9A?si=WEvtQKql9mJ061vK* 
+- *https://youtu.be/jYEheNVuY9A?si=WEvtQKql9mJ061vK* 
 
-*https://www.youtube.com/@SPDMTeam/videos*
+- *https://www.youtube.com/@SPDMTeam/videos*
 
  ### **KEEP THE APP UP TO DATE!**
 
