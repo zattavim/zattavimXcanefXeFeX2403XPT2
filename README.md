@@ -52,7 +52,7 @@
 
 - **check the leaderboard -->** *https://youtube.com/shorts/8ten2GP4fYI?si=GjhrpF4X516VjgGw*
 
-# Usage
+# - USAGE -
 1) Delete the Roblox
 
 2) Download the Arceus X latest version: *https://spdmteam.com*
