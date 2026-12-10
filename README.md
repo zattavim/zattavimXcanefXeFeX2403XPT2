@@ -49,9 +49,9 @@
 
 - It is recommended to play on servers where players have 300 or fewer wins.
 
-- **check the server list ->** *https://streamable.com/gfzj15*
+- **check the server list -->** *https://streamable.com/gfzj15*
 
-- **check the leaderboard ->** *https://streamable.com/woc3cb*
+- **check the leaderboard -->** *https://streamable.com/woc3cb*
 
 # HOW TO USE?
 
@@ -66,13 +66,13 @@
 ↓SCRIPT↓
 loadstring(game:HttpGet("https://raw.githubusercontent.com/zattavim/zattavimXcanefXeFeX2403XPT2/refs/heads/main/script.lua"))()  
 
-### Quesitons
+# Quesitons
 
-- **How to execute script? ->** *https://streamable.com/1w3yd2*
+- **How to execute script? -->** *https://streamable.com/1w3yd2*
 
-- **How do get a key in Arceus X? ->** *https://youtube.com/shorts/JG4_J0d-TZg?si=lcqeU5K8_nbkND3R*
+- **How do get a key in Arceus X? -->** *https://youtube.com/shorts/JG4_J0d-TZg?si=lcqeU5K8_nbkND3R*
 
-- **A random person's tutorial video from YouTube ->** *https://youtu.be/ybZxijK7DKk?si=z-jKLf127pctGIQg*
+- **A random person's tutorial video from YouTube -->** *https://youtu.be/ybZxijK7DKk?si=z-jKLf127pctGIQg*
 
-  # **KEEP THE APP UP TO DATE!**
+ ### **KEEP THE APP UP TO DATE!**
 
