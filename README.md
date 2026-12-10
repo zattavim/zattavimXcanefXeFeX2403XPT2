@@ -70,9 +70,9 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/zattavim/zattavimXcan
 
 - **How to execute script? -->** *https://streamable.com/1w3yd2*
 
-- **How do get a key in Arceus X? -->** *https://youtube.com/shorts/JG4_J0d-TZg?si=lcqeU5K8_nbkND3R*
+- **How do I get a key in Arceus X? -->** *https://youtube.com/shorts/JG4_J0d-TZg?si=lcqeU5K8_nbkND3R*
 
-- **A random person's tutorial video from YouTube -->** *https://youtu.be/ybZxijK7DKk?si=z-jKLf127pctGIQg*
+- **Random use of the application -->** *https://youtu.be/ybZxijK7DKk?si=z-jKLf127pctGIQg*
 
  ### **KEEP THE APP UP TO DATE!**
 
