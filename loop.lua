@@ -1,3 +1,81 @@
+if not game:IsLoaded() then
+    game.Loaded:Wait()
+end
+
+local Services = {}
+local Config = {}
+local State = {}
+local Connections = {}
+local RuntimeCache = {}
+local Constants = {}
+local Helpers = {}
+local Core = {}
+local UI = {}
+local SessionToken = {}
+
+do
+    local envTable = nil
+    if typeof(getgenv) == "function" then
+        local okEnv, resEnv = pcall(getgenv)
+        if okEnv and type(resEnv) == "table" then
+            envTable = resEnv
+        end
+    end
+    RuntimeCache.Env = envTable or {}
+
+    -- Roblox Servisleri
+    Services.Players = game:GetService("Players")
+    while not Services.Players.LocalPlayer do
+        Services.Players.PlayerAdded:Wait()
+    end
+    Services.LocalPlayer = Services.Players.LocalPlayer
+
+    if typeof(RuntimeCache.Env.GuardCleanup) == "function" then
+        pcall(RuntimeCache.Env.GuardCleanup)
+    end
+
+    State.SessionToken = SessionToken
+    State.IsDisposed = false
+
+    local function earlyCleanup()
+        if type(Core.Cleanup) == "function" then
+            Core.Cleanup()
+        else
+            State.IsDisposed = true
+            State.SessionToken = nil
+            RuntimeCache.Env._AIOrchestratorToken = nil
+            if RuntimeCache.Env.GuardCleanup == earlyCleanup then
+                RuntimeCache.Env.GuardCleanup = nil
+            end
+            RuntimeCache.EarlyCleanupFn = nil
+        end
+    end
+    RuntimeCache.EarlyCleanupFn = earlyCleanup
+    RuntimeCache.Env.GuardCleanup = earlyCleanup
+
+    -- Diğer Roblox Servisleri
+    Services.Workspace = game:GetService("Workspace")
+    Services.TweenService = game:GetService("TweenService")
+    Services.RunService = game:GetService("RunService")
+    Services.UserInputService = game:GetService("UserInputService")
+    Services.StarterGui = game:GetService("StarterGui")
+
+    -- Çalışma Zamanı Önbellekleri
+    RuntimeCache.PromptCache = {}
+    RuntimeCache.OvenEffectCache = {}
+    RuntimeCache.CharacterParts = {}
+    RuntimeCache.NoclipSaved = {}
+    RuntimeCache.PlayerIndicators = {}
+    RuntimeCache.NormalizedCache = setmetatable({}, { __mode = "k" })
+
+    -- Başlangıç Görev Bayrakları (Executor Env Uyumluluğu)
+    RuntimeCache.Env.AutoGuardExecute = false
+    RuntimeCache.Env.AutoGuardClean = false
+    RuntimeCache.Env.AutoGuardBurn = false
+    RuntimeCache.Env.AutoKitchen = false
+
+
+
 local ServerScriptService = game:GetService("ServerScriptService")
 local StarterPlayer = game:GetService("StarterPlayer")
 local StarterPlayerScripts = StarterPlayer:WaitForChild("StarterPlayerScripts")
