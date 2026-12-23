@@ -127,10 +127,10 @@ do
     Config.MaxCleanDistance = 250
 
     Config.Orchestrator = {
-        ActiveTick = 0.08,
-        SwitchTick = 0.04,
-        IdleTick = 0.25,
-        DeadTick = 0.40,
+        ActiveTick = 0.03,
+        SwitchTick = 0.02,
+        IdleTick = 0.12,
+        DeadTick = 0.25,
         ErrorQuarantine = 4.0,
         MaxLockDuration = 12.0,
         IdleStatusDelay = 2.0,
@@ -210,7 +210,7 @@ do
         OvenScanCooldown = 3.0,
         MaxRetries = 2,
         SamePromptSkipDist = 3.5,
-        SpeedMultiplier = 0.8,
+        SpeedMultiplier = 1.05,
         StatusThrottle = 0.4,
         OvenCacheMaxDist = 140,
         OvenEffectMaxDist = 120,
@@ -220,8 +220,24 @@ do
         StateTimeout = 20,
         MaxRetries = 2,
         SamePromptSkipDist = 3.5,
-        SpeedMultiplier = 0.6,
+        SpeedMultiplier = 0.95,
         StatusThrottle = 0.4,
+    }
+
+    Constants.Timing = {
+        PollFast = 0.025,
+        PromptPreFaceWait = 0.03,
+        PromptHoldStep = 0.03,
+        MoveTweenPoll = 0.02,
+        MoveTweenSettle = 0.02,
+        MoveTeleportSettle = 0.035,
+        UnsitMaxWait = 0.12,
+        ExecuteEquipMaxWait = 0.45,
+        ExecuteLoopStep = 0.03,
+        ExecuteTimeout = 5.0,
+        ExecuteIgnoreDuration = 6.0,
+        RetryBackoffFast = 0.04,
+        RetryBackoffStandard = 0.05,
     }
 
     -- Merkezi Durum Tablosu (SessionToken ve IsDisposed erken kayıt sonrası atanır)
@@ -434,6 +450,40 @@ do
             return nil, nil
         end
         return character, rootPart
+    end
+
+    Helpers.WaitUntil = function(predicate, maxWait, pollInterval, requiredTaskId)
+        if type(predicate) ~= "function" then
+            return false, "aborted"
+        end
+
+        local timeout = (type(maxWait) == "number" and maxWait >= 0) and maxWait or 0
+        local step = (type(pollInterval) == "number" and pollInterval > 0) and pollInterval or 0.025
+        local deadline = os.clock() + timeout
+
+        while true do
+            if not Helpers.IsSessionValid() then
+                return false, "aborted"
+            end
+            if requiredTaskId ~= nil and not Helpers.GetTaskFlag(requiredTaskId) then
+                return false, "aborted"
+            end
+            local char, root, humanoid = Helpers.GetCharacterParts()
+            if not char or not root or not humanoid then
+                return false, "aborted"
+            end
+
+            if predicate(char, root, humanoid) then
+                return true, "matched"
+            end
+
+            local remaining = deadline - os.clock()
+            if remaining <= 0 then
+                return false, "timeout"
+            end
+
+            task.wait(math.min(step, remaining))
+        end
     end
 
     Helpers.GetPromptPos = function(desc)
@@ -950,27 +1000,28 @@ do
 
         if not fastMode then
             local lookPos = Vector3.new(targetPos.X, rootPart.Position.Y, targetPos.Z)
-            if (lookPos - rootPart.Position).Magnitude > 0.1 then
+            local lookDir = lookPos - rootPart.Position
+            if lookDir.Magnitude > 0.1 and rootPart.CFrame.LookVector:Dot(lookDir.Unit) < 0.85 then
                 pcall(lookAtHorizontal, rootPart, lookPos)
-            end
-            task.wait(0.08)
+                task.wait(Constants.Timing.PromptPreFaceWait)
 
-            if not Helpers.IsSessionValid() then
-                return false
-            end
-            local liveChar, liveRoot = Helpers.GetCharacterParts()
-            if not liveChar or liveRoot ~= rootPart or not rootPart.Parent then
-                return false
-            end
-            if not Helpers.IsPromptValid(prompt, liveChar) then
-                return false
-            end
-            local livePromptPos = Helpers.GetPromptPos(prompt)
-            if not livePromptPos or not Helpers.IsSafePos(livePromptPos, liveRoot.Position) then
-                return false
-            end
-            if (liveRoot.Position - livePromptPos).Magnitude > 30 then
-                return false
+                if not Helpers.IsSessionValid() then
+                    return false
+                end
+                local liveChar, liveRoot = Helpers.GetCharacterParts()
+                if not liveChar or liveRoot ~= rootPart or not rootPart.Parent then
+                    return false
+                end
+                if not Helpers.IsPromptValid(prompt, liveChar) then
+                    return false
+                end
+                local livePromptPos = Helpers.GetPromptPos(prompt)
+                if not livePromptPos or not Helpers.IsSafePos(livePromptPos, liveRoot.Position) then
+                    return false
+                end
+                if (liveRoot.Position - livePromptPos).Magnitude > 30 then
+                    return false
+                end
             end
         end
 
@@ -995,14 +1046,18 @@ do
         if not fired then
             local okBegin = pcall(beginPromptHold, prompt)
             if okBegin then
-                local holdWait = origHold > 0 and (origHold + 0.05) or 0.12
-                local elapsed = 0
+                local holdWait = origHold > 0 and (origHold + 0.05) or 0.10
+                local holdStart = os.clock()
+                local holdDeadline = holdStart + holdWait
+                local holdStep = Constants.Timing.PromptHoldStep
                 local holdCompleted = true
 
-                while elapsed < holdWait do
-                    local step = math.min(0.05, holdWait - elapsed)
-                    task.wait(step)
-                    elapsed = elapsed + step
+                while true do
+                    local remaining = holdDeadline - os.clock()
+                    if remaining <= 0 then
+                        break
+                    end
+                    task.wait(math.min(holdStep, remaining))
 
                     if not Helpers.IsSessionValid() then
                         holdCompleted = false
@@ -1014,7 +1069,7 @@ do
                         break
                     end
                     if not Helpers.IsPromptValid(prompt, liveChar) then
-                        if (elapsed + 1e-4) < origHold then
+                        if (os.clock() - holdStart + 1e-4) < origHold then
                             holdCompleted = false
                         end
                         break
@@ -1045,6 +1100,7 @@ end
 do
     local SAFE_MOVE_OFFSET = Vector3.new(1.0, 2.5, 1.0)
     local activeMoveToken = nil
+    local boundNoclipChar = nil
 
     local function setPartCanCollide(part, value)
         part.CanCollide = value
@@ -1093,8 +1149,11 @@ do
         Helpers.SetTransientConnection("CharNoclipRem", nil)
 
         if not character or typeof(character) ~= "Instance" then
+            boundNoclipChar = nil
             return
         end
+
+        boundNoclipChar = character
 
         for _, desc in ipairs(character:GetDescendants()) do
             if desc:IsA("BasePart") then
@@ -1134,9 +1193,14 @@ do
         end
 
         pcall(unsitHumanoid, humanoid)
-        task.wait(0.08)
+        local _, reason = Helpers.WaitUntil(function(liveChar, liveRoot, liveHum)
+            if liveChar ~= char or liveRoot ~= rootPart or liveHum ~= humanoid then
+                return true
+            end
+            return not liveHum.Sit and liveHum.SeatPart == nil
+        end, Constants.Timing.UnsitMaxWait, Constants.Timing.MoveTweenPoll, taskId)
 
-        if not Helpers.IsSessionValid() then
+        if reason == "aborted" or not Helpers.IsSessionValid() then
             return false
         end
         if taskId ~= nil and not Helpers.GetTaskFlag(taskId) then
@@ -1163,7 +1227,11 @@ do
             if not Helpers.IsSessionValid() then
                 return
             end
-            if State.IsMoving and Config.NoclipOnMove and Services.LocalPlayer.Character then
+            local liveChar = Services.LocalPlayer.Character
+            if State.IsMoving and Config.NoclipOnMove and liveChar and liveChar.Parent then
+                if boundNoclipChar ~= liveChar then
+                    Core.BindCharacterNoclipCache(liveChar)
+                end
                 for part in pairs(RuntimeCache.CharacterParts) do
                     if not part or not part.Parent then
                         RuntimeCache.CharacterParts[part] = nil
@@ -1254,7 +1322,7 @@ do
             State.ActiveMoveRoot = rootPart
             local okTeleport = pcall(teleportRootTo, rootPart, dest)
 
-            task.wait(0.06)
+            task.wait(Constants.Timing.MoveTeleportSettle)
 
             if Helpers.IsSessionValid()
                 and activeMoveToken == moveToken
@@ -1324,7 +1392,7 @@ do
                         cancelled = true
                         break
                     end
-                    task.wait(0.04)
+                    task.wait(Constants.Timing.MoveTweenPoll)
                 end
             end)
 
@@ -1345,7 +1413,7 @@ do
             end
 
             if Helpers.IsSessionValid() and okMove and completed and not cancelled then
-                task.wait(0.04)
+                task.wait(Constants.Timing.MoveTweenSettle)
                 return Helpers.IsSessionValid()
                     and Services.LocalPlayer.Character == char
                     and char.Parent ~= nil
@@ -1397,9 +1465,16 @@ do
         if not tool or not tool:IsA("Tool") then
             return false
         end
-        local lowerName = string.lower(tool.Name)
-        for _, weaponKey in ipairs(Config.WeaponNames) do
-            if string.find(lowerName, weaponKey, 1, true) then
+        local normWeapons = Helpers.GetNormalizedList(Config.WeaponNames)
+        if not normWeapons then
+            return false
+        end
+        local normName = Helpers.NormalizeText(tool.Name)
+        if normName == "" then
+            return false
+        end
+        for _, weaponKey in ipairs(normWeapons) do
+            if string.find(normName, weaponKey, 1, true) then
                 return true
             end
         end
@@ -1444,32 +1519,78 @@ do
         if billboard and not billboard.Enabled then
             return false
         end
+        if not billboard then
+            local surfaceGui = label:FindFirstAncestorOfClass("SurfaceGui")
+            if surfaceGui and not surfaceGui.Enabled then
+                return false
+            end
+        end
         return true
     end
 
+    local function isFiniteVec3(v)
+        return v.X == v.X and v.Y == v.Y and v.Z == v.Z
+            and math.abs(v.X) < 1e6 and math.abs(v.Y) < 1e6 and math.abs(v.Z) < 1e6
+    end
+
+    local function hasActiveEliminatedIndicator(entry, candidateChar)
+        if not entry or entry.character ~= candidateChar then
+            return false
+        end
+        for desc, kind in pairs(entry.indicators) do
+            if not desc or not desc.Parent or not desc:IsDescendantOf(candidateChar) then
+                entry.indicators[desc] = nil
+            elseif kind == "Highlight" then
+                if desc.Enabled
+                    and desc.FillColor.R > 0.5
+                    and desc.FillColor.G < 0.5
+                    and desc.FillColor.B < 0.5
+                then
+                    return true
+                end
+            elseif kind == "TextLabel" then
+                if isEliminatedTextLabel(desc) then
+                    return true
+                end
+            end
+        end
+        return false
+    end
+
     local function applyAimFrame(rootPart, standPos, aimPos)
+        if not isFiniteVec3(standPos) or not isFiniteVec3(aimPos) then
+            return
+        end
+        local dir = aimPos - standPos
+        local dirMag = dir.Magnitude
+        if dirMag <= 1e-3 or dirMag ~= dirMag then
+            return
+        end
+
         Services.UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
 
-        local dir = aimPos - standPos
         local upVec = Vector3.yAxis
-        if dir.Magnitude > 1e-4 and math.abs(dir.Unit:Dot(Vector3.yAxis)) > 0.999 then
+        if math.abs(dir.Unit:Dot(Vector3.yAxis)) > 0.999 then
             upVec = Vector3.zAxis
         end
 
         local lookCFrame = CFrame.lookAt(standPos, aimPos, upVec)
         rootPart.CFrame = lookCFrame
         rootPart.AssemblyLinearVelocity = Vector3.zero
+        rootPart.AssemblyAngularVelocity = Vector3.zero
 
         local liveCam = Helpers.GetCamera()
         if liveCam then
             local camPos = (lookCFrame * CAM_LOCAL_OFFSET).Position
-            local camDir = aimPos - camPos
-            if camDir.Magnitude > 0.05 then
-                local camUp = Vector3.yAxis
-                if math.abs(camDir.Unit:Dot(Vector3.yAxis)) > 0.999 then
-                    camUp = Vector3.zAxis
+            if isFiniteVec3(camPos) then
+                local camDir = aimPos - camPos
+                if camDir.Magnitude > 0.05 then
+                    local camUp = Vector3.yAxis
+                    if math.abs(camDir.Unit:Dot(Vector3.yAxis)) > 0.999 then
+                        camUp = Vector3.zAxis
+                    end
+                    liveCam.CFrame = CFrame.lookAt(camPos, aimPos, camUp)
                 end
-                liveCam.CFrame = CFrame.lookAt(camPos, aimPos, camUp)
             end
         end
     end
@@ -1552,13 +1673,17 @@ do
         end
 
         tracker.charAdd = plr.CharacterAdded:Connect(function(newChar)
+            TempIgnoreTargets[plr] = nil
             if Helpers.IsSessionValid() then
                 bindPlayerCharacter(plr, newChar)
             end
         end)
 
-        tracker.charRem = plr.CharacterRemoving:Connect(function()
-            disconnectPlayerCharConns(plr)
+        tracker.charRem = plr.CharacterRemoving:Connect(function(oldChar)
+            local entry = RuntimeCache.PlayerIndicators[plr]
+            if not entry or entry.character == oldChar then
+                disconnectPlayerCharConns(plr)
+            end
         end)
     end
 
@@ -1675,7 +1800,7 @@ do
         local bestDist = math.huge
 
         for _, plr in ipairs(Services.Players:GetPlayers()) do
-            local candidateChar = plr ~= Services.LocalPlayer and plr.Character or nil
+            local candidateChar = (plr ~= Services.LocalPlayer and plr.Parent == Services.Players) and plr.Character or nil
             local sameTeam = plr.Team ~= nil and myTeam ~= nil and plr.Team == myTeam
 
             local isIgnored = false
@@ -1711,33 +1836,10 @@ do
                             entry = RuntimeCache.PlayerIndicators[plr]
                         end
 
-                        if entry and entry.character == candidateChar then
-                            local isEliminated = false
-                            for desc, kind in pairs(entry.indicators) do
-                                if not desc or not desc.Parent then
-                                    entry.indicators[desc] = nil
-                                elseif kind == "Highlight" then
-                                    if desc.Enabled
-                                        and desc.FillColor.R > 0.5
-                                        and desc.FillColor.G < 0.5
-                                        and desc.FillColor.B < 0.5
-                                    then
-                                        isEliminated = true
-                                        break
-                                    end
-                                elseif kind == "TextLabel" then
-                                    if isEliminatedTextLabel(desc) then
-                                        isEliminated = true
-                                        break
-                                    end
-                                end
-                            end
-
-                            if isEliminated then
-                                bestDist = dist
-                                targetPlr = plr
-                                targetChar = candidateChar
-                            end
+                        if hasActiveEliminatedIndicator(entry, candidateChar) then
+                            bestDist = dist
+                            targetPlr = plr
+                            targetChar = candidateChar
                         end
                     end
                 end
@@ -1758,12 +1860,51 @@ do
             return false
         end
 
-        task.wait(0.2)
+        local initTargetHum = targetChar:FindFirstChildOfClass("Humanoid")
+        local function isTargetStillValidForEquip()
+            if targetPlr.Parent ~= Services.Players
+                or targetPlr.Character ~= targetChar
+                or not targetChar.Parent
+                or not initTargetHum
+                or not initTargetHum.Parent
+                or initTargetHum.Health <= 0
+            then
+                return false
+            end
+            return hasActiveEliminatedIndicator(RuntimeCache.PlayerIndicators[targetPlr], targetChar)
+        end
+
+        if weapon.Parent ~= myInitChar then
+            local equipped, waitReason = Helpers.WaitUntil(function(liveChar)
+                if not isTargetStillValidForEquip() then
+                    return true
+                end
+                return weapon.Parent == liveChar
+            end, Constants.Timing.ExecuteEquipMaxWait, Constants.Timing.PollFast, "Execute")
+
+            if waitReason == "aborted" or not isTargetStillValidForEquip() then
+                return false
+            end
+
+            if not equipped or weapon.Parent ~= Services.LocalPlayer.Character then
+                local retryChar, _, retryHum = Helpers.GetCharacterParts()
+                if retryChar and retryHum and weapon.Parent ~= retryChar and weapon.Parent ~= nil then
+                    pcall(equipToolSafe, retryHum, weapon)
+                    Helpers.WaitUntil(function(liveChar)
+                        return not isTargetStillValidForEquip() or weapon.Parent == liveChar
+                    end, 0.15, Constants.Timing.PollFast, "Execute")
+                end
+            end
+        end
 
         if not Helpers.IsSessionValid() or not Helpers.GetTaskFlag("Execute") then
             return false
         end
-        if not targetChar.Parent then
+        if targetPlr.Parent ~= Services.Players or targetPlr.Character ~= targetChar or not targetChar.Parent then
+            return false
+        end
+        local currentTeam = Services.LocalPlayer.Team
+        if targetPlr.Team ~= nil and currentTeam ~= nil and targetPlr.Team == currentTeam then
             return false
         end
 
@@ -1788,19 +1929,33 @@ do
             return false
         end
 
+        if not hasActiveEliminatedIndicator(RuntimeCache.PlayerIndicators[targetPlr], targetChar) then
+            return false
+        end
+
+        if (State.ActiveTween ~= nil or State.ActiveMoveRoot ~= nil) and type(Core.CancelMovement) == "function" then
+            pcall(Core.CancelMovement)
+        end
+
         if type(Core.EnsureUnsit) == "function"
             and not Core.EnsureUnsit(humanoid, myChar, rootPart, "Execute")
         then
             return false
         end
         if weapon.Parent ~= myChar
+            or targetPlr.Parent ~= Services.Players
             or not targetChar.Parent
             or not tRoot.Parent
             or not targetHum.Parent
             or targetHum.Health <= 0
             or not Helpers.IsSafePos(tRoot.Position, rootPart.Position)
+            or not hasActiveEliminatedIndicator(RuntimeCache.PlayerIndicators[targetPlr], targetChar)
         then
             return false
+        end
+
+        if State.ActiveExecuteContext ~= nil then
+            Core.CleanupExecute()
         end
 
         Helpers.SetStatus("Being Killed. " .. targetChar.Name)
@@ -1825,6 +1980,7 @@ do
             weapon = weapon,
         }
         State.ActiveExecuteContext = execCtx
+        State.IsMoving = true
 
         pcall(setAutoRotate, humanoid, false)
         pcall(setTargetHitbox, tRoot, Vector3.new(5, 5, 5), 1)
@@ -1846,14 +2002,21 @@ do
                 or not rootPart.Parent
                 or not humanoid.Parent
                 or humanoid.Health <= 0
+                or weapon.Parent ~= myChar
             then
                 return
             end
-            if not targetChar.Parent
+            if targetPlr.Parent ~= Services.Players
+                or targetPlr.Character ~= targetChar
+                or not targetChar.Parent
                 or not tRoot.Parent
                 or not targetHum.Parent
                 or targetHum.Health <= 0
             then
+                return
+            end
+            local frameTeam = Services.LocalPlayer.Team
+            if targetPlr.Team ~= nil and frameTeam ~= nil and targetPlr.Team == frameTeam then
                 return
             end
 
@@ -1892,18 +2055,16 @@ do
         end))
 
         Services.RunService.RenderStepped:Wait()
-        if Helpers.IsSessionValid()
-            and Helpers.GetTaskFlag("Execute")
-            and State.ActiveExecuteContext == execCtx
-            and weapon.Parent == myChar
-        then
-            pcall(weapon.Activate, weapon)
-        end
 
         local timedOut = false
+        local execTimeout = Constants.Timing.ExecuteTimeout
+        local execStep = Constants.Timing.ExecuteLoopStep
+
         while Helpers.IsSessionValid()
             and Helpers.GetTaskFlag("Execute")
             and State.ActiveExecuteContext == execCtx
+            and targetPlr.Parent == Services.Players
+            and targetPlr.Character == targetChar
             and targetChar.Parent
             and tRoot.Parent ~= nil
             and targetHum.Parent
@@ -1915,19 +2076,32 @@ do
             and humanoid.Health > 0
             and weapon.Parent == myChar
         do
-            if os.clock() - execStartTime > 5 then
+            local loopTeam = Services.LocalPlayer.Team
+            if targetPlr.Team ~= nil and loopTeam ~= nil and targetPlr.Team == loopTeam then
+                break
+            end
+            if not hasActiveEliminatedIndicator(RuntimeCache.PlayerIndicators[targetPlr], targetChar) then
+                break
+            end
+            if not Helpers.IsSafePos(tRoot.Position, rootPart.Position) then
+                break
+            end
+            if (os.clock() - execStartTime) > execTimeout then
                 timedOut = true
                 break
             end
             State.IsMoving = true
             pcall(weapon.Activate, weapon)
-            task.wait(0.05)
+            task.wait(execStep)
         end
 
-        local targetAlive = targetChar.Parent ~= nil and targetHum.Parent ~= nil and targetHum.Health > 0
+        local targetAlive = targetPlr.Parent == Services.Players
+            and targetChar.Parent ~= nil
+            and targetHum.Parent ~= nil
+            and targetHum.Health > 0
         local executed = false
         if timedOut and targetAlive then
-            TempIgnoreTargets[targetPlr] = os.clock() + 6.0
+            TempIgnoreTargets[targetPlr] = os.clock() + Constants.Timing.ExecuteIgnoreDuration
             executed = false
         elseif not targetAlive then
             executed = true
@@ -2053,7 +2227,7 @@ do
         if typeof(prompt) == "Instance" and prompt:IsA("ProximityPrompt") then
             holdDuration = prompt.HoldDuration or 0
         end
-        local waitLimit = math.max(0.28, holdDuration + 0.25)
+        local waitLimit = math.max(0.25, holdDuration + 0.22)
 
         for attempt = 1, Constants.CleanSettings.MaxRetries do
             local char, root = getAliveCleanRoot()
@@ -2066,6 +2240,7 @@ do
 
             local targetPos = Helpers.GetPromptPos(prompt)
             if not isTargetEligible(targetPos, root.Position) then
+                markPromptFailed(prompt)
                 return false
             end
 
@@ -2092,6 +2267,7 @@ do
 
                 local freshPos = Helpers.GetPromptPos(prompt)
                 if not freshPos or not isTargetEligible(freshPos, freshRoot.Position) then
+                    markPromptFailed(prompt)
                     return false
                 end
 
@@ -2112,7 +2288,8 @@ do
                         return true
                     end
                     freshPos = Helpers.GetPromptPos(prompt)
-                    if not freshPos then
+                    if not freshPos or not isTargetEligible(freshPos, freshRoot.Position) then
+                        markPromptFailed(prompt)
                         return false
                     end
                 end
@@ -2123,20 +2300,17 @@ do
                         return false
                     end
                 else
-                    local waited = 0
-                    local step = 0.04
-                    while waited < waitLimit do
-                        local aliveChar, aliveRoot = getAliveCleanRoot()
-                        if not aliveChar or not aliveRoot then
-                            return false
-                        end
-                        if not Helpers.IsPromptValid(prompt, aliveChar) then
-                            CleanAI.FailCounts[prompt] = nil
-                            CleanAI.LastPrompt = nil
-                            return true
-                        end
-                        task.wait(step)
-                        waited = waited + step
+                    local cleared, waitReason = Helpers.WaitUntil(function(aliveChar)
+                        return not Helpers.IsPromptValid(prompt, aliveChar)
+                    end, waitLimit, Constants.Timing.PollFast, "Clean")
+
+                    if waitReason == "aborted" then
+                        return false
+                    end
+                    if cleared then
+                        CleanAI.FailCounts[prompt] = nil
+                        CleanAI.LastPrompt = nil
+                        return true
                     end
                 end
             end
@@ -2144,9 +2318,11 @@ do
             if not getAliveCleanRoot() then
                 return false
             end
-            task.wait(0.06)
-            if not getAliveCleanRoot() then
-                return false
+            if attempt < Constants.CleanSettings.MaxRetries then
+                task.wait(Constants.Timing.RetryBackoffFast)
+                if not getAliveCleanRoot() then
+                    return false
+                end
             end
         end
 
@@ -2160,6 +2336,8 @@ do
     Core.ResetCleanState = function()
         CleanAI.LastChar = nil
         CleanAI.LastPrompt = nil
+        CleanAI.LastStatusTime = 0
+        CleanAI.LastCleanupTime = 0
         table.clear(CleanAI.TempIgnore)
         table.clear(CleanAI.FailCounts)
     end
@@ -2403,8 +2581,8 @@ do
             holdDuration = prompt.HoldDuration or 0
         end
 
-        local baseWait = (mode == "BURN") and 1.2 or 0.75
-        local waitLimit = math.max(baseWait, holdDuration + 0.35)
+        local baseWait = (mode == "BURN") and 0.95 or 0.60
+        local waitLimit = math.max(baseWait, holdDuration + 0.30)
 
         for attempt = 1, Constants.CoffinSettings.MaxRetries do
             local char, root = getAliveCoffinRoot()
@@ -2449,12 +2627,13 @@ do
                         return false
                     end
                 else
-                    local waited = 0
-                    local step = 0.05
+                    local waitStart = os.clock()
+                    local deadline = waitStart + waitLimit
+                    local step = Constants.Timing.PollFast
                     local ovenPollTick = 0
                     local confirmed = false
 
-                    while waited < waitLimit do
+                    while true do
                         local aliveChar, aliveRoot = getAliveCoffinRoot()
                         if not aliveChar or not aliveRoot then
                             return false
@@ -2473,8 +2652,9 @@ do
                             break
                         end
 
-                        if mode == "PICKUP" and not hadOvenBefore and waited >= 0.15 then
-                            if (ovenPollTick % 3) == 0 then
+                        local nowClock = os.clock()
+                        if mode == "PICKUP" and not hadOvenBefore and (nowClock - waitStart) >= 0.08 then
+                            if (ovenPollTick % 2) == 0 then
                                 local liveOven = Core.GetOvenPrompt()
                                 if Helpers.IsPromptValid(liveOven, aliveChar) and liveOven ~= prompt then
                                     confirmed = true
@@ -2484,8 +2664,11 @@ do
                             ovenPollTick = ovenPollTick + 1
                         end
 
-                        task.wait(step)
-                        waited = waited + step
+                        local remaining = deadline - nowClock
+                        if remaining <= 0 then
+                            break
+                        end
+                        task.wait(math.min(step, remaining))
                     end
 
                     if confirmed then
@@ -2516,9 +2699,11 @@ do
             if not getAliveCoffinRoot() then
                 return false
             end
-            task.wait(0.12)
-            if not getAliveCoffinRoot() then
-                return false
+            if attempt < Constants.CoffinSettings.MaxRetries then
+                task.wait(Constants.Timing.RetryBackoffStandard)
+                if not getAliveCoffinRoot() then
+                    return false
+                end
             end
         end
 
@@ -2668,6 +2853,7 @@ do
         CoffinAI.LastChar = nil
         CoffinAI.LastPrompt = nil
         CoffinAI.LastStateChange = 0
+        CoffinAI.LastStatusTime = 0
         CoffinAI.CooldownUntil = 0
         CoffinAI.ConsecutiveFails = 0
         CoffinAI.BurnRetryCount = 0
@@ -2775,18 +2961,16 @@ do
 
             local burnPrompt = Core.GetOvenPrompt()
             if not Helpers.IsPromptValid(burnPrompt, freshChar) then
-                local waited = 0
-                while waited < 0.5 do
-                    freshChar, freshRoot = getAliveCoffinRoot()
-                    if not freshChar or not freshRoot or not Core.IsInCoffinRoom(freshRoot) then
-                        return false
+                local _, waitReason = Helpers.WaitUntil(function(aliveChar, aliveRoot)
+                    if not Core.IsInCoffinRoom(aliveRoot) then
+                        return true
                     end
                     burnPrompt = Core.GetOvenPrompt()
-                    if Helpers.IsPromptValid(burnPrompt, freshChar) then
-                        break
-                    end
-                    task.wait(0.05)
-                    waited = waited + 0.05
+                    return Helpers.IsPromptValid(burnPrompt, aliveChar)
+                end, 0.45, Constants.Timing.PollFast, "Burn")
+
+                if waitReason == "aborted" then
+                    return false
                 end
             end
 
@@ -3126,7 +3310,7 @@ do
         if typeof(prompt) == "Instance" and prompt:IsA("ProximityPrompt") then
             holdDuration = prompt.HoldDuration or 0
         end
-        local waitLimit = math.max(maxWait or 0.35, holdDuration + 0.3)
+        local waitLimit = math.max(maxWait or 0.32, holdDuration + 0.25)
 
         for attempt = 1, Constants.KitchenSettings.MaxRetries do
             local char, root = getAliveKitchenRoot()
@@ -3170,11 +3354,11 @@ do
                         return false
                     end
                 else
-                    local waited = 0
-                    local step = 0.05
+                    local deadline = os.clock() + waitLimit
+                    local step = Constants.Timing.PollFast
                     local confirmed = false
 
-                    while waited < waitLimit do
+                    while true do
                         local aliveChar, aliveRoot = getAliveKitchenRoot()
                         if not aliveChar or not aliveRoot then
                             return false
@@ -3217,8 +3401,11 @@ do
                             end
                         end
 
-                        task.wait(step)
-                        waited = waited + step
+                        local remaining = deadline - os.clock()
+                        if remaining <= 0 then
+                            break
+                        end
+                        task.wait(math.min(step, remaining))
                     end
 
                     if confirmed then
@@ -3263,9 +3450,11 @@ do
             if not getAliveKitchenRoot() then
                 return false
             end
-            task.wait(0.12)
-            if not getAliveKitchenRoot() then
-                return false
+            if attempt < Constants.KitchenSettings.MaxRetries then
+                task.wait(Constants.Timing.RetryBackoffStandard)
+                if not getAliveKitchenRoot() then
+                    return false
+                end
             end
         end
 
@@ -3327,6 +3516,7 @@ do
     Core.ResetKitchenState = function(clearLearned)
         resetKitchenCycle()
         KitchenAI.LastChar = nil
+        KitchenAI.LastStatusTime = 0
         KitchenAI.CooldownUntil = 0
         KitchenAI.ConsecutiveFails = 0
         KitchenAI.FlipOrder = false
@@ -3469,10 +3659,12 @@ do
                 table.insert(tasks, { prompt = potato, flag = "HasPotato", key = "Potato", label = "Insufficient potatoes is being purchased..." })
             end
 
-            for _, item in ipairs(tasks) do
-                syncToolInventory(char)
+            for idx, item in ipairs(tasks) do
+                if idx > 1 then
+                    syncToolInventory(char)
+                end
                 if not KitchenAI[item.flag] then
-                    if not smartInteract(item.prompt, item.label, false, 0.35, item.key) then
+                    if not smartInteract(item.prompt, item.label, false, 0.32, item.key) then
                         return false
                     end
                     KitchenAI[item.flag] = true
@@ -3555,8 +3747,8 @@ do
             name = "Görev 1 (İnfaz)",
             basePriority = 100,
             maxStreak = 3,
-            yieldDelay = 0.35,
-            idleBackoff = 0.16,
+            yieldDelay = 0.20,
+            idleBackoff = 0.06,
             canBreakLock = true,
             nextAllowed = 0,
             streak = 0,
@@ -3583,8 +3775,8 @@ do
             name = "Görev 2 (Temizlik)",
             basePriority = 84,
             maxStreak = 2,
-            yieldDelay = 0.55,
-            idleBackoff = 0.18,
+            yieldDelay = 0.35,
+            idleBackoff = 0.10,
             canBreakLock = false,
             nextAllowed = 0,
             streak = 0,
@@ -3611,8 +3803,8 @@ do
             name = "Görev 4 (Mutfak)",
             basePriority = 82,
             maxStreak = 2,
-            yieldDelay = 0.45,
-            idleBackoff = 0.22,
+            yieldDelay = 0.30,
+            idleBackoff = 0.12,
             canBreakLock = false,
             nextAllowed = 0,
             streak = 0,
@@ -3639,8 +3831,8 @@ do
             name = "Görev 3 (Tabut)",
             basePriority = 80,
             maxStreak = 2,
-            yieldDelay = 0.50,
-            idleBackoff = 0.25,
+            yieldDelay = 0.30,
+            idleBackoff = 0.12,
             canBreakLock = false,
             nextAllowed = 0,
             streak = 0,
@@ -3936,16 +4128,20 @@ do
                 RuntimeCache.Env._AIOrchestratorToken = nil
             end
             if Helpers.IsSessionValid() then
-                if type(Core.CancelMovement) == "function" then
-                    pcall(Core.CancelMovement)
+                if Helpers.HasAnyTaskEnabled() then
+                    Core.TriggerLoop()
+                else
+                    if type(Core.CancelMovement) == "function" then
+                        pcall(Core.CancelMovement)
+                    end
+                    if type(Core.CleanupExecute) == "function" then
+                        pcall(Core.CleanupExecute)
+                    end
+                    if type(UI.SyncToggles) == "function" then
+                        pcall(UI.SyncToggles)
+                    end
+                    Helpers.SetStatus("Stopped")
                 end
-                if type(Core.CleanupExecute) == "function" then
-                    pcall(Core.CleanupExecute)
-                end
-                if type(UI.SyncToggles) == "function" then
-                    pcall(UI.SyncToggles)
-                end
-                Helpers.SetStatus("Stopped")
             end
         end
     end
