@@ -9,8 +9,8 @@
 --   02d_task_clean.lua
 --   02e_task_coffin.lua
 --   02f_task_kitchen.lua
+--   02fa_task_killloop.lua
 --   02g_orchestrator.lua
---   02h_task_killloop.lua
 --   03_ui.lua
 --   04_bootstrap.lua
 -- ============================================================================
@@ -1606,10 +1606,20 @@ do
         if Core.IsHKillBlacklistedTool(tool.Name) then
             return false
         end
+        local hasScript = false
         for _, child in ipairs(tool:GetChildren()) do
             if child.Name == "Handle" or child:IsA("BasePart") or child:IsA("RemoteEvent") then
                 return true
             end
+            if child:IsA("LocalScript") or child:IsA("Script") then
+                hasScript = true
+            end
+        end
+        if tool:FindFirstChild("Handle", true) ~= nil then
+            return true
+        end
+        if tool.RequiresHandle == false and hasScript then
+            return true
         end
         return false
     end
@@ -3973,6 +3983,1314 @@ do
 end
 
 -- ============================================================================
+-- [MODULE: 02fa_task_killloop.lua]
+-- ============================================================================
+-- ============================================================================
+-- 02fa_task_killloop.lua: Görev 5 - Canlı Oyuncu Listeli Kill Loop & HKill Modu
+-- ============================================================================
+do
+    local CAM_LOCAL_OFFSET = CFrame.new(0, 1.5, 4)
+    local MAX_TARGET_VELOCITY = 200
+
+    local LastDeadCharacter = nil
+    local RespawnSeenChar = nil
+    local RespawnReadyAt = 0
+    local IsStopping = false
+    local KillLoopInitialized = false
+    local LastToolWarnTime = 0
+    local LastStatusUpdateTime = 0
+    local LastUiSyncTime = 0
+
+    local function safeSyncKillLoopPlayers()
+        if type(UI.SyncKillLoopPlayers) == "function" then
+            pcall(UI.SyncKillLoopPlayers)
+        end
+    end
+
+    local function safeSyncKillLoopState()
+        if type(UI.SyncKillLoopState) == "function" then
+            pcall(UI.SyncKillLoopState)
+        end
+    end
+
+    local function safeSyncToggles()
+        if type(UI.SyncToggles) == "function" then
+            pcall(UI.SyncToggles)
+        end
+    end
+
+    local function setThrottledStatus(msg, force)
+        local now = os.clock()
+        local throttle = Constants.KillLoopSettings.StatusThrottle or 0.25
+        if force or (now - LastStatusUpdateTime) >= throttle then
+            LastStatusUpdateTime = now
+            Helpers.SetStatus(msg)
+        end
+    end
+
+    local function isHKillEnabled()
+        if RuntimeCache.Env.AutoKillLoopHKill ~= nil then
+            local envVal = RuntimeCache.Env.AutoKillLoopHKill == true
+            State.KillLoop.HKillMode = envVal
+            return envVal
+        end
+        return State.KillLoop.HKillMode == true
+    end
+
+    local function equipToolSafe(humanoid, tool)
+        humanoid:EquipTool(tool)
+    end
+
+    local function setAutoRotate(humanoid, value)
+        humanoid.AutoRotate = value
+    end
+
+    local function setCameraType(cam, camType)
+        cam.CameraType = camType
+    end
+
+    local function setMouseBehavior(behavior)
+        Services.UserInputService.MouseBehavior = behavior
+    end
+
+    local function setTargetHitbox(tRoot, size, transparency)
+        tRoot.Size = size
+        tRoot.Transparency = transparency
+    end
+
+    local function zeroRootVelocity(rootPart)
+        rootPart.AssemblyLinearVelocity = Vector3.zero
+        rootPart.AssemblyAngularVelocity = Vector3.zero
+    end
+
+    local function getHumanoidState(humanoid)
+        return humanoid:GetState()
+    end
+
+    local function isFiniteVec3(v)
+        return v.X == v.X and v.Y == v.Y and v.Z == v.Z
+            and math.abs(v.X) < 1e6 and math.abs(v.Y) < 1e6 and math.abs(v.Z) < 1e6
+    end
+
+    local function applyAimFrame(rootPart, standPos, aimPos)
+        if not isFiniteVec3(standPos) or not isFiniteVec3(aimPos) then
+            return
+        end
+        local dir = aimPos - standPos
+        local dirMag = dir.Magnitude
+        if dirMag <= 1e-3 or dirMag ~= dirMag then
+            return
+        end
+
+        Services.UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+
+        local upVec = Vector3.yAxis
+        if math.abs(dir.Unit:Dot(Vector3.yAxis)) > 0.999 then
+            upVec = Vector3.zAxis
+        end
+
+        local lookCFrame = CFrame.lookAt(standPos, aimPos, upVec)
+        rootPart.CFrame = lookCFrame
+        rootPart.AssemblyLinearVelocity = Vector3.zero
+        rootPart.AssemblyAngularVelocity = Vector3.zero
+
+        local liveCam = Helpers.GetCamera()
+        if liveCam then
+            local camPos = (lookCFrame * CAM_LOCAL_OFFSET).Position
+            if isFiniteVec3(camPos) then
+                local camDir = aimPos - camPos
+                if camDir.Magnitude > 0.05 then
+                    local camUp = Vector3.yAxis
+                    if math.abs(camDir.Unit:Dot(Vector3.yAxis)) > 0.999 then
+                        camUp = Vector3.zAxis
+                    end
+                    liveCam.CFrame = CFrame.lookAt(camPos, aimPos, camUp)
+                end
+            end
+        end
+    end
+
+    local function resolveDisplayName(plr)
+        if type(plr.DisplayName) == "string" and plr.DisplayName ~= "" then
+            return plr.DisplayName
+        end
+        return plr.Name
+    end
+
+    local function sortPlayerEntries(a, b)
+        local aDisp = string.lower(a.DisplayName)
+        local bDisp = string.lower(b.DisplayName)
+        if aDisp ~= bDisp then
+            return aDisp < bDisp
+        end
+        local aUser = string.lower(a.Username)
+        local bUser = string.lower(b.Username)
+        if aUser ~= bUser then
+            return aUser < bUser
+        end
+        return a.UserId < b.UserId
+    end
+
+    local function copyPlayerList(source)
+        local out = {}
+        for _, entry in ipairs(source) do
+            table.insert(out, {
+                UserId = entry.UserId,
+                Username = entry.Username,
+                DisplayName = entry.DisplayName,
+            })
+        end
+        return out
+    end
+
+    local function clearTargetSelection()
+        State.KillLoop.TargetUserId = nil
+        State.KillLoop.TargetUsername = nil
+        State.KillLoop.TargetDisplayName = nil
+        State.KillLoop.TargetHpPercent = 0
+        State.KillLoop.ActiveToolName = nil
+    end
+
+    local function rebuildPlayerList(excludePlayer)
+        local list = {}
+        local selectedEntry = nil
+        local selectedId = State.KillLoop.TargetUserId
+
+        for _, plr in ipairs(Services.Players:GetPlayers()) do
+            if plr ~= Services.LocalPlayer
+                and plr ~= excludePlayer
+                and plr.Parent == Services.Players
+            then
+                local entry = {
+                    UserId = plr.UserId,
+                    Username = plr.Name,
+                    DisplayName = resolveDisplayName(plr),
+                }
+                table.insert(list, entry)
+                if selectedId ~= nil and plr.UserId == selectedId then
+                    selectedEntry = entry
+                end
+            end
+        end
+
+        table.sort(list, sortPlayerEntries)
+        State.KillLoop.Players = list
+
+        if selectedId ~= nil then
+            if selectedEntry then
+                State.KillLoop.TargetUsername = selectedEntry.Username
+                State.KillLoop.TargetDisplayName = selectedEntry.DisplayName
+            else
+                if Helpers.GetTaskFlag("KillLoop") or State.ActiveKillLoopContext ~= nil then
+                    Core.StopKillLoop("Target left server", false)
+                end
+                clearTargetSelection()
+            end
+        end
+
+        return list
+    end
+
+    local function bindTargetCharacterAdded(targetPlr)
+        Helpers.SetTransientConnection("KillLoopTargetCharAdded", nil)
+        if not Helpers.IsSessionValid()
+            or not targetPlr
+            or targetPlr.Parent ~= Services.Players
+        then
+            return
+        end
+
+        local targetId = targetPlr.UserId
+        Helpers.SetTransientConnection("KillLoopTargetCharAdded", targetPlr.CharacterAdded:Connect(function(newChar)
+            if not Helpers.IsSessionValid() or not Helpers.GetTaskFlag("KillLoop") then
+                return
+            end
+            if State.KillLoop.TargetUserId ~= targetId then
+                return
+            end
+            if newChar and newChar ~= LastDeadCharacter then
+                RespawnSeenChar = newChar
+                RespawnReadyAt = os.clock() + (Constants.KillLoopSettings.RespawnSettleDelay or 0.25)
+            end
+        end))
+    end
+
+    local function isTargetCharacterDead(targetPlr, targetChar, targetHum)
+        if not targetChar
+            or targetChar.Parent == nil
+            or targetPlr.Character ~= targetChar
+        then
+            return true
+        end
+        if not targetHum
+            or targetHum.Parent == nil
+            or targetHum.Health <= 0
+        then
+            return true
+        end
+        local okState, humState = pcall(getHumanoidState, targetHum)
+        if okState and humState == Enum.HumanoidStateType.Dead then
+            return true
+        end
+        return false
+    end
+
+    local function getTargetAliveParts(targetPlr)
+        if not targetPlr or targetPlr.Parent ~= Services.Players then
+            return nil, nil, nil
+        end
+        local char = targetPlr.Character
+        if not char or not char.Parent then
+            return nil, nil, nil
+        end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if not hum or not hum.Parent or hum.Health <= 0 then
+            return nil, nil, nil
+        end
+        local okState, humState = pcall(getHumanoidState, hum)
+        if okState and humState == Enum.HumanoidStateType.Dead then
+            return nil, nil, nil
+        end
+        local root = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head")
+        if not root or not root:IsA("BasePart") or not root.Parent then
+            return nil, nil, nil
+        end
+        return char, root, hum
+    end
+
+    local function getToolTouchParts(tool)
+        if not tool or typeof(tool) ~= "Instance" or not tool:IsA("Tool") then
+            return nil
+        end
+
+        local cached = RuntimeCache.KillLoopToolParts[tool]
+        if type(cached) == "table" then
+            local hasValid = false
+            for _, part in ipairs(cached) do
+                if part and part.Parent and part:IsDescendantOf(tool) then
+                    hasValid = true
+                    break
+                end
+            end
+            if hasValid or #cached == 0 then
+                return cached
+            end
+        end
+
+        local maxParts = Constants.KillLoopSettings.MaxTouchParts or 4
+        local parts = {}
+        local handle = tool:FindFirstChild("Handle")
+        if handle and handle:IsA("BasePart") then
+            table.insert(parts, handle)
+        end
+
+        if #parts < maxParts then
+            for _, desc in ipairs(tool:GetDescendants()) do
+                if #parts >= maxParts then
+                    break
+                end
+                if desc:IsA("BasePart") and desc ~= handle then
+                    table.insert(parts, desc)
+                end
+            end
+        end
+
+        RuntimeCache.KillLoopToolParts[tool] = parts
+        return parts
+    end
+
+    local function applyHKillTouchStrike(tool, targetChar, tRoot)
+        if typeof(firetouchinterest) ~= "function" then
+            return
+        end
+        if not tool or not tool.Parent or not tRoot or not tRoot.Parent then
+            return
+        end
+
+        local parts = getToolTouchParts(tool)
+        if not parts or #parts == 0 then
+            return
+        end
+
+        local head = targetChar and targetChar.Parent and targetChar:FindFirstChild("Head") or nil
+        if head and (not head:IsA("BasePart") or head == tRoot or not head.Parent) then
+            head = nil
+        end
+
+        for _, toolPart in ipairs(parts) do
+            if toolPart and toolPart.Parent and toolPart:IsDescendantOf(tool) then
+                pcall(firetouchinterest, tRoot, toolPart, 0)
+                pcall(firetouchinterest, tRoot, toolPart, 1)
+                if head and head.Parent then
+                    pcall(firetouchinterest, head, toolPart, 0)
+                    pcall(firetouchinterest, head, toolPart, 1)
+                end
+            end
+        end
+    end
+
+    local function recordKillAndAdvance(deadChar)
+        Core.CleanupKillLoopCombat()
+
+        if deadChar ~= nil and LastDeadCharacter == deadChar then
+            return true
+        end
+
+        LastDeadCharacter = deadChar
+        State.KillLoop.CompletedKills = State.KillLoop.CompletedKills + 1
+        State.KillLoop.TargetHpPercent = 0
+        RespawnSeenChar = nil
+        RespawnReadyAt = 0
+
+        local completed = State.KillLoop.CompletedKills
+        local total = State.KillLoop.LoopCount
+
+        if completed >= total then
+            Core.StopKillLoop(
+                "Kill Loop completed (" .. tostring(completed) .. "/" .. tostring(total) .. ")",
+                true
+            )
+            return false
+        end
+
+        local now = os.clock()
+        State.KillLoop.Phase = "RESPAWN_WAIT"
+        State.KillLoop.PauseDeadline = now + (Config.KillLoop.RespawnPauseSeconds or 3.0)
+        State.KillLoop.RespawnWaitDeadline = now + (Config.KillLoop.MaxRespawnWaitSeconds or 30.0)
+        setThrottledStatus(
+            string.format("Kill Loop (%d/%d): Respawn pause...", completed, total),
+            true
+        )
+        safeSyncKillLoopState()
+        return true
+    end
+
+    Core.RefreshPlayerList = function()
+        if not Helpers.IsSessionValid() then
+            return {}
+        end
+        rebuildPlayerList(nil)
+        safeSyncKillLoopPlayers()
+        safeSyncKillLoopState()
+        return copyPlayerList(State.KillLoop.Players)
+    end
+
+    Core.GetPlayerList = function()
+        return copyPlayerList(State.KillLoop.Players)
+    end
+
+    Core.InitKillLoop = function()
+        if not Helpers.IsSessionValid() then
+            return
+        end
+
+        State.KillLoop.HKillMode = isHKillEnabled()
+        rebuildPlayerList(nil)
+        safeSyncKillLoopPlayers()
+        safeSyncKillLoopState()
+
+        if KillLoopInitialized then
+            return
+        end
+        KillLoopInitialized = true
+
+        Helpers.AddConnection("Core", Services.Players.PlayerAdded:Connect(function()
+            if not Helpers.IsSessionValid() then
+                return
+            end
+            rebuildPlayerList(nil)
+            safeSyncKillLoopPlayers()
+            safeSyncKillLoopState()
+        end))
+
+        Helpers.AddConnection("Core", Services.Players.PlayerRemoving:Connect(function(plr)
+            if not Helpers.IsSessionValid() then
+                return
+            end
+            local wasTarget = (State.KillLoop.TargetUserId ~= nil
+                and plr ~= nil
+                and plr.UserId == State.KillLoop.TargetUserId)
+
+            if wasTarget then
+                if Helpers.GetTaskFlag("KillLoop")
+                    or State.ActiveKillLoopContext ~= nil
+                    or State.KillLoop.Phase == "ENGAGING"
+                    or State.KillLoop.Phase == "RESPAWN_WAIT"
+                    or State.KillLoop.Phase == "WAITING_RESPAWN"
+                then
+                    Core.StopKillLoop("Target left server", false)
+                end
+                clearTargetSelection()
+            end
+
+            rebuildPlayerList(plr)
+            safeSyncKillLoopPlayers()
+            safeSyncKillLoopState()
+        end))
+    end
+
+    Core.SelectKillLoopTarget = function(userId)
+        if not Helpers.IsSessionValid() then
+            return false
+        end
+
+        if userId == nil then
+            if Helpers.GetTaskFlag("KillLoop") then
+                Core.StopKillLoop("Kill Loop stopped: Target cleared", false)
+            end
+            clearTargetSelection()
+            safeSyncKillLoopState()
+            return false
+        end
+
+        local targetPlr = Helpers.GetPlayerByUserId(userId)
+        if not targetPlr then
+            Core.RefreshPlayerList()
+            return false
+        end
+
+        local targetChanged = (State.KillLoop.TargetUserId ~= targetPlr.UserId)
+        State.KillLoop.TargetUserId = targetPlr.UserId
+        State.KillLoop.TargetUsername = targetPlr.Name
+        State.KillLoop.TargetDisplayName = resolveDisplayName(targetPlr)
+
+        local _, _, targetHum = getTargetAliveParts(targetPlr)
+        State.KillLoop.TargetHpPercent = Helpers.GetPlayerHealthPercent(targetHum)
+
+        if targetChanged then
+            if Helpers.GetTaskFlag("KillLoop") then
+                Core.CleanupKillLoopCombat()
+                State.KillLoop.CompletedKills = 0
+                State.KillLoop.Phase = "ENGAGING"
+                State.KillLoop.PauseDeadline = 0
+                State.KillLoop.RespawnWaitDeadline = 0
+                State.KillLoop.ActiveToolName = nil
+                LastDeadCharacter = nil
+                RespawnSeenChar = nil
+                RespawnReadyAt = 0
+                bindTargetCharacterAdded(targetPlr)
+            elseif State.KillLoop.Phase == "COMPLETED" or State.KillLoop.Phase == "STOPPED" then
+                State.KillLoop.Phase = "IDLE"
+                State.KillLoop.CompletedKills = 0
+            end
+        end
+
+        safeSyncKillLoopState()
+        return true
+    end
+
+    Core.SetKillLoopCount = function(count)
+        local minCount = Config.KillLoop.MinLoopCount or 1
+        local maxCount = Config.KillLoop.MaxLoopCount or 99
+        local parsed = tonumber(count)
+        if parsed ~= nil and parsed == parsed and math.abs(parsed) ~= math.huge then
+            State.KillLoop.LoopCount = math.clamp(math.floor(parsed + 0.5), minCount, maxCount)
+        else
+            State.KillLoop.LoopCount = math.clamp(
+                State.KillLoop.LoopCount or Config.KillLoop.DefaultLoopCount or 5,
+                minCount,
+                maxCount
+            )
+        end
+
+        if Helpers.GetTaskFlag("KillLoop")
+            and State.KillLoop.CompletedKills >= State.KillLoop.LoopCount
+        then
+            Core.StopKillLoop(
+                "Kill Loop completed (" .. tostring(State.KillLoop.CompletedKills) .. "/" .. tostring(State.KillLoop.LoopCount) .. ")",
+                true
+            )
+        else
+            safeSyncKillLoopState()
+        end
+
+        return State.KillLoop.LoopCount
+    end
+
+    Core.SetHKillMode = function(enabled)
+        local boolVal = enabled == true
+        local changed = (isHKillEnabled() ~= boolVal)
+        State.KillLoop.HKillMode = boolVal
+        RuntimeCache.Env.AutoKillLoopHKill = boolVal
+
+        if changed and State.ActiveKillLoopContext ~= nil then
+            Core.CleanupKillLoopCombat()
+        end
+
+        safeSyncKillLoopState()
+        return boolVal
+    end
+
+    Core.ToggleHKillMode = function()
+        return Core.SetHKillMode(not isHKillEnabled())
+    end
+
+    Core.GetKillLoopSnapshot = function()
+        local now = os.clock()
+        local pauseRemaining = 0
+        if State.KillLoop.Phase == "RESPAWN_WAIT" and State.KillLoop.PauseDeadline > now then
+            pauseRemaining = math.max(0, State.KillLoop.PauseDeadline - now)
+        end
+        local respawnRemaining = 0
+        if (State.KillLoop.Phase == "RESPAWN_WAIT" or State.KillLoop.Phase == "WAITING_RESPAWN")
+            and State.KillLoop.RespawnWaitDeadline > now
+        then
+            respawnRemaining = math.max(0, State.KillLoop.RespawnWaitDeadline - now)
+        end
+
+        return {
+            Enabled = Helpers.GetTaskFlag("KillLoop"),
+            HKillMode = isHKillEnabled(),
+            TargetUserId = State.KillLoop.TargetUserId,
+            TargetUsername = State.KillLoop.TargetUsername,
+            TargetDisplayName = State.KillLoop.TargetDisplayName,
+            LoopCount = State.KillLoop.LoopCount,
+            CompletedKills = State.KillLoop.CompletedKills,
+            Phase = State.KillLoop.Phase,
+            TargetHpPercent = State.KillLoop.TargetHpPercent,
+            ActiveToolName = State.KillLoop.ActiveToolName,
+            PauseRemaining = pauseRemaining,
+            RespawnWaitRemaining = respawnRemaining,
+            PlayerCount = #State.KillLoop.Players,
+        }
+    end
+
+    Core.PrepareKillLoopStart = function()
+        if not Helpers.IsSessionValid() then
+            return false, "Session inactive"
+        end
+
+        if State.KillLoop.TargetUserId == nil then
+            return false, "Select a player first"
+        end
+
+        local targetPlr = Helpers.GetPlayerByUserId(State.KillLoop.TargetUserId)
+        if not targetPlr then
+            clearTargetSelection()
+            Core.RefreshPlayerList()
+            return false, "Select a player first"
+        end
+
+        State.KillLoop.TargetUsername = targetPlr.Name
+        State.KillLoop.TargetDisplayName = resolveDisplayName(targetPlr)
+
+        local minCount = Config.KillLoop.MinLoopCount or 1
+        local maxCount = Config.KillLoop.MaxLoopCount or 99
+        State.KillLoop.LoopCount = math.clamp(
+            math.floor((State.KillLoop.LoopCount or Config.KillLoop.DefaultLoopCount or 5) + 0.5),
+            minCount,
+            maxCount
+        )
+
+        State.KillLoop.CompletedKills = 0
+        State.KillLoop.Phase = "ENGAGING"
+        State.KillLoop.PauseDeadline = 0
+        State.KillLoop.RespawnWaitDeadline = 0
+        State.KillLoop.ActiveToolName = nil
+        State.KillLoop.HKillMode = isHKillEnabled()
+
+        LastDeadCharacter = nil
+        RespawnSeenChar = nil
+        RespawnReadyAt = 0
+        LastToolWarnTime = 0
+        LastStatusUpdateTime = 0
+        LastUiSyncTime = 0
+
+        local _, _, targetHum = getTargetAliveParts(targetPlr)
+        State.KillLoop.TargetHpPercent = Helpers.GetPlayerHealthPercent(targetHum)
+
+        bindTargetCharacterAdded(targetPlr)
+        return true, nil
+    end
+
+    Core.IsKillLoopMidAction = function(root)
+        if not Helpers.IsSessionValid() or root == nil then
+            return false
+        end
+        return Helpers.GetTaskFlag("KillLoop") and State.ActiveKillLoopContext ~= nil
+    end
+
+    Core.CleanupKillLoopCombat = function()
+        Helpers.SetTransientConnection("KillLoopRenderStepped", nil)
+
+        local ctx = State.ActiveKillLoopContext
+        State.ActiveKillLoopContext = nil
+
+        if ctx then
+            if ctx.humanoid and ctx.humanoid.Parent then
+                local nextAutoRotate = true
+                if ctx.origAutoRotate ~= nil then
+                    nextAutoRotate = ctx.origAutoRotate
+                end
+                pcall(setAutoRotate, ctx.humanoid, nextAutoRotate)
+            end
+
+            local cam = Helpers.GetCamera()
+            if cam and ctx.origCamType ~= nil then
+                pcall(setCameraType, cam, ctx.origCamType)
+            end
+
+            if ctx.origMouseBehavior ~= nil then
+                pcall(setMouseBehavior, ctx.origMouseBehavior)
+            end
+
+            if ctx.tRoot and ctx.tRoot.Parent and ctx.origSize ~= nil and ctx.origTrans ~= nil then
+                pcall(setTargetHitbox, ctx.tRoot, ctx.origSize, ctx.origTrans)
+            end
+
+            if ctx.tool and ctx.tool.Parent then
+                pcall(ctx.tool.Deactivate, ctx.tool)
+            end
+
+            if ctx.rootPart and ctx.rootPart.Parent then
+                pcall(zeroRootVelocity, ctx.rootPart)
+            end
+        end
+
+        if State.ActiveTween == nil and State.ActiveExecuteContext == nil then
+            State.IsMoving = false
+            if type(Core.RestoreNoclip) == "function" then
+                pcall(Core.RestoreNoclip)
+            end
+        end
+    end
+
+    Core.CleanupKillLoop = function(fullReset)
+        Core.CleanupKillLoopCombat()
+        Helpers.SetTransientConnection("KillLoopTargetCharAdded", nil)
+
+        LastDeadCharacter = nil
+        RespawnSeenChar = nil
+        RespawnReadyAt = 0
+        LastToolWarnTime = 0
+        LastStatusUpdateTime = 0
+        LastUiSyncTime = 0
+
+        State.KillLoop.PauseDeadline = 0
+        State.KillLoop.RespawnWaitDeadline = 0
+        State.KillLoop.ActiveToolName = nil
+
+        if fullReset == true then
+            KillLoopInitialized = false
+            clearTargetSelection()
+            State.KillLoop.CompletedKills = 0
+            State.KillLoop.HKillMode = false
+            State.KillLoop.Phase = "IDLE"
+            table.clear(State.KillLoop.Players)
+            table.clear(RuntimeCache.KillLoopToolParts)
+        elseif not IsStopping then
+            State.KillLoop.Phase = "IDLE"
+        end
+    end
+
+    Core.StopKillLoop = function(reasonMsg, isCompleted)
+        if IsStopping then
+            return
+        end
+        IsStopping = true
+
+        local okStop, errStop = pcall(function()
+            State.KillLoop.Phase = (isCompleted == true) and "COMPLETED" or "STOPPED"
+            Core.CleanupKillLoop(false)
+
+            if Helpers.GetTaskFlag("KillLoop") then
+                if type(Core.SetTaskEnabled) == "function" then
+                    Core.SetTaskEnabled("KillLoop", false)
+                else
+                    Helpers.SetTaskFlag("KillLoop", false)
+                end
+            end
+
+            if type(reasonMsg) == "string" and reasonMsg ~= "" then
+                Helpers.SetStatus(reasonMsg)
+            end
+
+            safeSyncKillLoopState()
+            safeSyncToggles()
+        end)
+
+        IsStopping = false
+        if not okStop then
+            warn("[KillLoop] StopKillLoop error: " .. tostring(errStop))
+        end
+    end
+
+    Core.CheckAndKillLoop = function()
+        if not Helpers.IsSessionValid() or not Helpers.GetTaskFlag("KillLoop") then
+            return false
+        end
+
+        local targetPlr = Helpers.GetPlayerByUserId(State.KillLoop.TargetUserId)
+        if not targetPlr then
+            Core.StopKillLoop("Target left server", false)
+            return false
+        end
+
+        if State.KillLoop.CompletedKills >= State.KillLoop.LoopCount then
+            Core.StopKillLoop(
+                "Kill Loop completed (" .. tostring(State.KillLoop.CompletedKills) .. "/" .. tostring(State.KillLoop.LoopCount) .. ")",
+                true
+            )
+            return false
+        end
+
+        -- Non-blocking RESPAWN_WAIT (3.0s) ve WAITING_RESPAWN (30.0s) fazları
+        if State.KillLoop.Phase == "RESPAWN_WAIT" or State.KillLoop.Phase == "WAITING_RESPAWN" then
+            local now = os.clock()
+            local liveChar, liveRoot, liveHum = getTargetAliveParts(targetPlr)
+
+            if liveChar and liveRoot and liveHum and liveChar ~= LastDeadCharacter then
+                if RespawnSeenChar ~= liveChar then
+                    RespawnSeenChar = liveChar
+                    RespawnReadyAt = now + (Constants.KillLoopSettings.RespawnSettleDelay or 0.25)
+                end
+
+                local nextHp = Helpers.GetPlayerHealthPercent(liveHum)
+                if State.KillLoop.TargetHpPercent ~= nextHp then
+                    State.KillLoop.TargetHpPercent = nextHp
+                    safeSyncKillLoopState()
+                end
+
+                local pauseDone = (State.KillLoop.Phase ~= "RESPAWN_WAIT")
+                    or (now >= State.KillLoop.PauseDeadline)
+
+                if pauseDone and now >= RespawnReadyAt then
+                    State.KillLoop.Phase = "ENGAGING"
+                    State.KillLoop.PauseDeadline = 0
+                    State.KillLoop.RespawnWaitDeadline = 0
+                    RespawnSeenChar = nil
+                    RespawnReadyAt = 0
+                    safeSyncKillLoopState()
+                    return true
+                end
+
+                local remPause = math.max(
+                    0,
+                    (State.KillLoop.Phase == "RESPAWN_WAIT") and (State.KillLoop.PauseDeadline - now) or 0,
+                    RespawnReadyAt - now
+                )
+                setThrottledStatus(
+                    string.format(
+                        "Kill Loop (%d/%d): Respawn pause %.1fs",
+                        State.KillLoop.CompletedKills,
+                        State.KillLoop.LoopCount,
+                        remPause
+                    ),
+                    false
+                )
+                if (now - LastUiSyncTime) >= (Constants.KillLoopSettings.StatusThrottle or 0.25) then
+                    LastUiSyncTime = now
+                    safeSyncKillLoopState()
+                end
+                return false
+            end
+
+            if State.KillLoop.TargetHpPercent ~= 0 then
+                State.KillLoop.TargetHpPercent = 0
+                safeSyncKillLoopState()
+            end
+
+            if State.KillLoop.Phase == "RESPAWN_WAIT" and now >= State.KillLoop.PauseDeadline then
+                State.KillLoop.Phase = "WAITING_RESPAWN"
+                safeSyncKillLoopState()
+            end
+
+            if State.KillLoop.RespawnWaitDeadline > 0 and now >= State.KillLoop.RespawnWaitDeadline then
+                Core.StopKillLoop("Kill Loop stopped: Respawn timeout", false)
+                return false
+            end
+
+            local remWait = 0
+            local phaseLabel = "Waiting respawn"
+            if State.KillLoop.Phase == "RESPAWN_WAIT" then
+                remWait = math.max(0, State.KillLoop.PauseDeadline - now)
+                phaseLabel = "Respawn pause"
+            else
+                remWait = math.max(0, State.KillLoop.RespawnWaitDeadline - now)
+            end
+
+            setThrottledStatus(
+                string.format(
+                    "Kill Loop (%d/%d): %s %.1fs",
+                    State.KillLoop.CompletedKills,
+                    State.KillLoop.LoopCount,
+                    phaseLabel,
+                    remWait
+                ),
+                false
+            )
+            if (now - LastUiSyncTime) >= (Constants.KillLoopSettings.StatusThrottle or 0.25) then
+                LastUiSyncTime = now
+                safeSyncKillLoopState()
+            end
+            return false
+        end
+
+        if State.KillLoop.Phase ~= "ENGAGING" then
+            State.KillLoop.Phase = "ENGAGING"
+            safeSyncKillLoopState()
+        end
+
+        local myInitChar, myInitRoot, myInitHum = Helpers.GetCharacterParts()
+        if not myInitChar or not myInitRoot or not myInitHum then
+            return false
+        end
+
+        local targetChar, tRoot, targetHum = getTargetAliveParts(targetPlr)
+        if not targetChar or not tRoot or not targetHum then
+            local nowWait = os.clock()
+            local rawChar = targetPlr.Character
+            local rawHum = (rawChar and rawChar.Parent) and rawChar:FindFirstChildOfClass("Humanoid") or nil
+            if rawChar ~= nil and rawHum ~= nil and isTargetCharacterDead(targetPlr, rawChar, rawHum) then
+                LastDeadCharacter = rawChar
+            end
+            RespawnSeenChar = nil
+            RespawnReadyAt = 0
+            State.KillLoop.TargetHpPercent = 0
+            State.KillLoop.Phase = "WAITING_RESPAWN"
+            State.KillLoop.PauseDeadline = 0
+            State.KillLoop.RespawnWaitDeadline = nowWait + (Config.KillLoop.MaxRespawnWaitSeconds or 30.0)
+            setThrottledStatus(
+                string.format(
+                    "Kill Loop (%d/%d): Waiting for target spawn...",
+                    State.KillLoop.CompletedKills,
+                    State.KillLoop.LoopCount
+                ),
+                true
+            )
+            safeSyncKillLoopState()
+            return false
+        end
+
+        if not Helpers.IsSafePos(tRoot.Position, myInitRoot.Position) then
+            setThrottledStatus("Kill Loop: Target in unsafe position", false)
+            return false
+        end
+
+        local initHp = Helpers.GetPlayerHealthPercent(targetHum)
+        if State.KillLoop.TargetHpPercent ~= initHp then
+            State.KillLoop.TargetHpPercent = initHp
+            safeSyncKillLoopState()
+        end
+
+        local hkillActive = isHKillEnabled()
+        local tool = nil
+        if hkillActive then
+            if type(Core.EquipHKillTool) == "function" then
+                local okEquip, resTool = pcall(Core.EquipHKillTool)
+                if okEquip then
+                    tool = resTool
+                end
+            elseif type(Core.EquipWeapon) == "function" then
+                local okEquip, resTool = pcall(Core.EquipWeapon)
+                if okEquip then
+                    tool = resTool
+                end
+            end
+        elseif type(Core.EquipWeapon) == "function" then
+            local okEquip, resTool = pcall(Core.EquipWeapon)
+            if okEquip then
+                tool = resTool
+            end
+        end
+
+        if not tool or typeof(tool) ~= "Instance" or not tool:IsA("Tool") then
+            State.KillLoop.ActiveToolName = nil
+            local nowWarn = os.clock()
+            if (nowWarn - LastToolWarnTime) >= 0.5 then
+                LastToolWarnTime = nowWarn
+                if hkillActive then
+                    Helpers.SetStatus("HKill: Combat tool not found")
+                else
+                    Helpers.SetStatus("Kill Loop: Weapon not found")
+                end
+                safeSyncKillLoopState()
+            end
+            return false
+        end
+
+        if tool.Parent ~= myInitChar then
+            local equipped, waitReason = Helpers.WaitUntil(function(liveChar)
+                if targetPlr.Parent ~= Services.Players
+                    or State.KillLoop.TargetUserId ~= targetPlr.UserId
+                    or isTargetCharacterDead(targetPlr, targetChar, targetHum)
+                then
+                    return true
+                end
+                return tool.Parent == liveChar
+            end, Constants.KillLoopSettings.EquipMaxWait or 0.45, Constants.Timing.PollFast, "KillLoop")
+
+            if waitReason == "aborted" or not Helpers.IsSessionValid() or not Helpers.GetTaskFlag("KillLoop") then
+                return false
+            end
+            if targetPlr.Parent ~= Services.Players then
+                Core.StopKillLoop("Target left server", false)
+                return false
+            end
+            if State.KillLoop.TargetUserId ~= targetPlr.UserId then
+                return false
+            end
+
+            if not equipped or tool.Parent ~= Services.LocalPlayer.Character then
+                local retryChar, _, retryHum = Helpers.GetCharacterParts()
+                if retryChar and retryHum and tool.Parent ~= retryChar and tool.Parent ~= nil then
+                    pcall(equipToolSafe, retryHum, tool)
+                    Helpers.WaitUntil(function(liveChar)
+                        return targetPlr.Parent ~= Services.Players or tool.Parent == liveChar
+                    end, 0.15, Constants.Timing.PollFast, "KillLoop")
+                end
+            end
+        end
+
+        if not Helpers.IsSessionValid() or not Helpers.GetTaskFlag("KillLoop") then
+            return false
+        end
+        if targetPlr.Parent ~= Services.Players then
+            Core.StopKillLoop("Target left server", false)
+            return false
+        end
+        if State.KillLoop.TargetUserId ~= targetPlr.UserId then
+            return false
+        end
+
+        local myChar, rootPart, humanoid = Helpers.GetCharacterParts()
+        if not myChar or not rootPart or not humanoid then
+            return false
+        end
+        if tool.Parent ~= myChar then
+            return false
+        end
+
+        targetChar, tRoot, targetHum = getTargetAliveParts(targetPlr)
+        if not targetChar or not tRoot or not targetHum then
+            return false
+        end
+
+        State.KillLoop.ActiveToolName = tool.Name
+
+        if State.ActiveExecuteContext ~= nil and type(Core.CleanupExecute) == "function" then
+            pcall(Core.CleanupExecute)
+        end
+        if (State.ActiveTween ~= nil or State.ActiveMoveRoot ~= nil) and type(Core.CancelMovement) == "function" then
+            pcall(Core.CancelMovement)
+        end
+
+        local approachDist = Config.KillLoop.ApproachDistance or 35.0
+        local distToTarget = (rootPart.Position - tRoot.Position).Magnitude
+        if distToTarget > approachDist and type(Core.MoveToPosition) == "function" then
+            setThrottledStatus(
+                string.format(
+                    "%s (%d/%d): Approaching %s",
+                    hkillActive and "HKill" or "Kill Loop",
+                    State.KillLoop.CompletedKills,
+                    State.KillLoop.LoopCount,
+                    State.KillLoop.TargetDisplayName or targetPlr.Name
+                ),
+                false
+            )
+            Core.MoveToPosition(tRoot.Position, 1.35, "KillLoop")
+
+            if not Helpers.IsSessionValid() or not Helpers.GetTaskFlag("KillLoop") then
+                return false
+            end
+            if targetPlr.Parent ~= Services.Players then
+                Core.StopKillLoop("Target left server", false)
+                return false
+            end
+            if State.KillLoop.TargetUserId ~= targetPlr.UserId then
+                return false
+            end
+
+            myChar, rootPart, humanoid = Helpers.GetCharacterParts()
+            if not myChar or not rootPart or not humanoid then
+                return false
+            end
+
+            targetChar, tRoot, targetHum = getTargetAliveParts(targetPlr)
+            if not targetChar or not tRoot or not targetHum then
+                return false
+            end
+
+            if tool.Parent ~= myChar then
+                if tool.Parent ~= nil then
+                    pcall(equipToolSafe, humanoid, tool)
+                    Helpers.WaitUntil(function(liveChar)
+                        return targetPlr.Parent ~= Services.Players or tool.Parent == liveChar
+                    end, 0.2, Constants.Timing.PollFast, "KillLoop")
+                end
+                if not Helpers.IsSessionValid() or not Helpers.GetTaskFlag("KillLoop") then
+                    return false
+                end
+                if targetPlr.Parent ~= Services.Players then
+                    Core.StopKillLoop("Target left server", false)
+                    return false
+                end
+                myChar, rootPart, humanoid = Helpers.GetCharacterParts()
+                if not myChar or not rootPart or not humanoid or tool.Parent ~= myChar then
+                    return false
+                end
+                targetChar, tRoot, targetHum = getTargetAliveParts(targetPlr)
+                if not targetChar or not tRoot or not targetHum then
+                    return false
+                end
+            end
+        end
+
+        if type(Core.EnsureUnsit) == "function"
+            and not Core.EnsureUnsit(humanoid, myChar, rootPart, "KillLoop")
+        then
+            return false
+        end
+
+        if not Helpers.IsSessionValid() or not Helpers.GetTaskFlag("KillLoop") then
+            return false
+        end
+        if targetPlr.Parent ~= Services.Players then
+            Core.StopKillLoop("Target left server", false)
+            return false
+        end
+        if State.KillLoop.TargetUserId ~= targetPlr.UserId then
+            return false
+        end
+
+        myChar, rootPart, humanoid = Helpers.GetCharacterParts()
+        if not myChar or not rootPart or not humanoid or tool.Parent ~= myChar then
+            return false
+        end
+
+        targetChar, tRoot, targetHum = getTargetAliveParts(targetPlr)
+        if not targetChar or not tRoot or not targetHum then
+            return false
+        end
+        if not Helpers.IsSafePos(tRoot.Position, rootPart.Position) then
+            return false
+        end
+
+        if State.ActiveExecuteContext ~= nil and type(Core.CleanupExecute) == "function" then
+            pcall(Core.CleanupExecute)
+        end
+        if State.ActiveKillLoopContext ~= nil then
+            Core.CleanupKillLoopCombat()
+        end
+
+        if hkillActive then
+            getToolTouchParts(tool)
+        end
+
+        local cam = Helpers.GetCamera()
+        local origAutoRotate = humanoid.AutoRotate
+        local origSize = tRoot.Size
+        local origTrans = tRoot.Transparency
+        local origCamType = cam and cam.CameraType or Enum.CameraType.Custom
+        local origMouseBehavior = Services.UserInputService.MouseBehavior
+
+        local killCtx = {
+            humanoid = humanoid,
+            rootPart = rootPart,
+            origAutoRotate = origAutoRotate,
+            origCamType = origCamType,
+            origMouseBehavior = origMouseBehavior,
+            tRoot = tRoot,
+            origSize = origSize,
+            origTrans = origTrans,
+            tool = tool,
+            targetPlr = targetPlr,
+            targetChar = targetChar,
+            targetHum = targetHum,
+        }
+        State.ActiveKillLoopContext = killCtx
+        State.IsMoving = true
+
+        local standDist = hkillActive
+            and (Config.KillLoop.HKillStandDistance or 2.6)
+            or (Config.KillLoop.StandardStandDistance or 8.0)
+        local fallbackStandOffset = Vector3.new(0, 0, standDist)
+        local hitboxSize = Constants.KillLoopSettings.HitboxExpandSize or Vector3.new(5, 5, 5)
+        local velLead = hkillActive and 0.06 or 0.08
+
+        pcall(setAutoRotate, humanoid, false)
+        pcall(setTargetHitbox, tRoot, hitboxSize, 1)
+        local liveInitCam = Helpers.GetCamera()
+        if liveInitCam then
+            pcall(setCameraType, liveInitCam, Enum.CameraType.Scriptable)
+        end
+        pcall(setMouseBehavior, Enum.MouseBehavior.LockCenter)
+
+        Helpers.SetTransientConnection("KillLoopRenderStepped", Services.RunService.RenderStepped:Connect(function()
+            if State.ActiveKillLoopContext ~= killCtx then
+                return
+            end
+            if not Helpers.IsSessionValid() or not Helpers.GetTaskFlag("KillLoop") then
+                return
+            end
+            if Services.LocalPlayer.Character ~= myChar
+                or not myChar.Parent
+                or not rootPart.Parent
+                or not humanoid.Parent
+                or humanoid.Health <= 0
+                or tool.Parent ~= myChar
+            then
+                return
+            end
+            if targetPlr.Parent ~= Services.Players
+                or targetPlr.Character ~= targetChar
+                or not targetChar.Parent
+                or not tRoot.Parent
+                or not targetHum.Parent
+                or targetHum.Health <= 0
+            then
+                return
+            end
+
+            local velocity = tRoot.AssemblyLinearVelocity
+            local vx, vy, vz = velocity.X, velocity.Y, velocity.Z
+            if vx ~= vx or vy ~= vy or vz ~= vz
+                or math.abs(vx) == math.huge
+                or math.abs(vy) == math.huge
+                or math.abs(vz) == math.huge
+            then
+                velocity = Vector3.zero
+            else
+                local speed = velocity.Magnitude
+                if speed > MAX_TARGET_VELOCITY then
+                    velocity = velocity.Unit * MAX_TARGET_VELOCITY
+                end
+            end
+
+            local aimPos = tRoot.Position + (velocity * velLead)
+            local forwardDir = tRoot.CFrame.LookVector
+            local flatDir = Vector3.new(forwardDir.X, 0, forwardDir.Z)
+            local standOffset = flatDir.Magnitude > 0.05 and (-flatDir.Unit * standDist) or fallbackStandOffset
+            local standPos = Vector3.new(aimPos.X + standOffset.X, aimPos.Y, aimPos.Z + standOffset.Z)
+            if not ((standPos - aimPos).Magnitude > 0.1) then
+                standPos = aimPos + fallbackStandOffset
+            end
+
+            if not Helpers.IsSafePos(aimPos, rootPart.Position)
+                or not Helpers.IsSafePos(standPos, rootPart.Position)
+            then
+                return
+            end
+
+            pcall(applyAimFrame, rootPart, standPos, aimPos)
+        end))
+
+        Services.RunService.RenderStepped:Wait()
+
+        local engageStart = os.clock()
+        local lastHpDropTime = engageStart
+        local lastObservedHp = targetHum.Health
+        local attackStep = hkillActive
+            and (Constants.KillLoopSettings.HKillAttackStep or 0.06)
+            or (Constants.KillLoopSettings.AttackStep or 0.03)
+        local stallTimeout = Constants.KillLoopSettings.StallTimeout or 6.0
+        local engagementTimeout = Constants.KillLoopSettings.EngagementTimeout or 18.0
+        local targetLeft = false
+        local targetDied = false
+        local modePrefix = hkillActive and "HKill" or "Kill Loop"
+        local targetLabel = State.KillLoop.TargetDisplayName or targetPlr.Name
+
+        while Helpers.IsSessionValid()
+            and Helpers.GetTaskFlag("KillLoop")
+            and State.ActiveKillLoopContext == killCtx
+            and State.KillLoop.TargetUserId == targetPlr.UserId
+            and isHKillEnabled() == hkillActive
+            and Services.LocalPlayer.Character == myChar
+            and myChar.Parent
+            and rootPart.Parent
+            and humanoid.Parent
+            and humanoid.Health > 0
+            and tool.Parent == myChar
+        do
+            if targetPlr.Parent ~= Services.Players then
+                targetLeft = true
+                break
+            end
+
+            if isTargetCharacterDead(targetPlr, targetChar, targetHum) then
+                targetDied = true
+                break
+            end
+
+            if not tRoot.Parent or not Helpers.IsSafePos(tRoot.Position, rootPart.Position) then
+                break
+            end
+
+            local curHealth = targetHum.Health
+            local curHpPct = Helpers.GetPlayerHealthPercent(targetHum)
+            if State.KillLoop.TargetHpPercent ~= curHpPct then
+                State.KillLoop.TargetHpPercent = curHpPct
+                safeSyncKillLoopState()
+            end
+
+            local loopNow = os.clock()
+            if type(curHealth) == "number" and curHealth == curHealth then
+                if curHealth < (lastObservedHp - 0.05) then
+                    lastObservedHp = curHealth
+                    lastHpDropTime = loopNow
+                elseif curHealth > lastObservedHp then
+                    lastObservedHp = curHealth
+                end
+            end
+
+            if (loopNow - lastHpDropTime) >= stallTimeout
+                or (loopNow - engageStart) >= engagementTimeout
+            then
+                break
+            end
+
+            setThrottledStatus(
+                string.format(
+                    "%s (%d/%d): %s (%d%%)",
+                    modePrefix,
+                    State.KillLoop.CompletedKills,
+                    State.KillLoop.LoopCount,
+                    targetLabel,
+                    curHpPct
+                ),
+                false
+            )
+
+            State.IsMoving = true
+            pcall(tool.Activate, tool)
+            if hkillActive then
+                applyHKillTouchStrike(tool, targetChar, tRoot)
+            end
+
+            task.wait(attackStep)
+        end
+
+        if State.ActiveKillLoopContext == killCtx then
+            Core.CleanupKillLoopCombat()
+        end
+
+        if not Helpers.IsSessionValid() then
+            return false
+        end
+
+        if targetLeft or targetPlr.Parent ~= Services.Players then
+            if Helpers.GetTaskFlag("KillLoop") then
+                Core.StopKillLoop("Target left server", false)
+            end
+            return false
+        end
+
+        if not targetDied and isTargetCharacterDead(targetPlr, targetChar, targetHum) then
+            targetDied = true
+        end
+
+        if targetDied
+            and Helpers.GetTaskFlag("KillLoop")
+            and State.KillLoop.TargetUserId == targetPlr.UserId
+        then
+            return recordKillAndAdvance(targetChar)
+        end
+
+        return false
+    end
+end
+
+-- ============================================================================
 -- [MODULE: 02g_orchestrator.lua]
 -- ============================================================================
 -- ============================================================================
@@ -4766,1295 +6084,6 @@ do
 end
 
 -- ============================================================================
--- [MODULE: 02h_task_killloop.lua]
--- ============================================================================
--- ============================================================================
--- 02h_task_killloop.lua: Görev 5 - Canlı Oyuncu Listeli Kill Loop & HKill Modu
--- ============================================================================
-do
-    local CAM_LOCAL_OFFSET = CFrame.new(0, 1.5, 4)
-    local MAX_TARGET_VELOCITY = 200
-
-    local LastDeadCharacter = nil
-    local RespawnSeenChar = nil
-    local RespawnReadyAt = 0
-    local IsStopping = false
-    local KillLoopInitialized = false
-    local LastToolWarnTime = 0
-    local LastStatusUpdateTime = 0
-    local LastUiSyncTime = 0
-
-    local function safeSyncKillLoopPlayers()
-        if type(UI.SyncKillLoopPlayers) == "function" then
-            pcall(UI.SyncKillLoopPlayers)
-        end
-    end
-
-    local function safeSyncKillLoopState()
-        if type(UI.SyncKillLoopState) == "function" then
-            pcall(UI.SyncKillLoopState)
-        end
-    end
-
-    local function safeSyncToggles()
-        if type(UI.SyncToggles) == "function" then
-            pcall(UI.SyncToggles)
-        end
-    end
-
-    local function setThrottledStatus(msg, force)
-        local now = os.clock()
-        local throttle = Constants.KillLoopSettings.StatusThrottle or 0.25
-        if force or (now - LastStatusUpdateTime) >= throttle then
-            LastStatusUpdateTime = now
-            Helpers.SetStatus(msg)
-        end
-    end
-
-    local function isHKillEnabled()
-        if RuntimeCache.Env.AutoKillLoopHKill ~= nil then
-            local envVal = RuntimeCache.Env.AutoKillLoopHKill == true
-            State.KillLoop.HKillMode = envVal
-            return envVal
-        end
-        return State.KillLoop.HKillMode == true
-    end
-
-    local function equipToolSafe(humanoid, tool)
-        humanoid:EquipTool(tool)
-    end
-
-    local function setAutoRotate(humanoid, value)
-        humanoid.AutoRotate = value
-    end
-
-    local function setCameraType(cam, camType)
-        cam.CameraType = camType
-    end
-
-    local function setMouseBehavior(behavior)
-        Services.UserInputService.MouseBehavior = behavior
-    end
-
-    local function setTargetHitbox(tRoot, size, transparency)
-        tRoot.Size = size
-        tRoot.Transparency = transparency
-    end
-
-    local function zeroRootVelocity(rootPart)
-        rootPart.AssemblyLinearVelocity = Vector3.zero
-        rootPart.AssemblyAngularVelocity = Vector3.zero
-    end
-
-    local function getHumanoidState(humanoid)
-        return humanoid:GetState()
-    end
-
-    local function isFiniteVec3(v)
-        return v.X == v.X and v.Y == v.Y and v.Z == v.Z
-            and math.abs(v.X) < 1e6 and math.abs(v.Y) < 1e6 and math.abs(v.Z) < 1e6
-    end
-
-    local function applyAimFrame(rootPart, standPos, aimPos)
-        if not isFiniteVec3(standPos) or not isFiniteVec3(aimPos) then
-            return
-        end
-        local dir = aimPos - standPos
-        local dirMag = dir.Magnitude
-        if dirMag <= 1e-3 or dirMag ~= dirMag then
-            return
-        end
-
-        Services.UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
-
-        local upVec = Vector3.yAxis
-        if math.abs(dir.Unit:Dot(Vector3.yAxis)) > 0.999 then
-            upVec = Vector3.zAxis
-        end
-
-        local lookCFrame = CFrame.lookAt(standPos, aimPos, upVec)
-        rootPart.CFrame = lookCFrame
-        rootPart.AssemblyLinearVelocity = Vector3.zero
-        rootPart.AssemblyAngularVelocity = Vector3.zero
-
-        local liveCam = Helpers.GetCamera()
-        if liveCam then
-            local camPos = (lookCFrame * CAM_LOCAL_OFFSET).Position
-            if isFiniteVec3(camPos) then
-                local camDir = aimPos - camPos
-                if camDir.Magnitude > 0.05 then
-                    local camUp = Vector3.yAxis
-                    if math.abs(camDir.Unit:Dot(Vector3.yAxis)) > 0.999 then
-                        camUp = Vector3.zAxis
-                    end
-                    liveCam.CFrame = CFrame.lookAt(camPos, aimPos, camUp)
-                end
-            end
-        end
-    end
-
-    local function resolveDisplayName(plr)
-        if type(plr.DisplayName) == "string" and plr.DisplayName ~= "" then
-            return plr.DisplayName
-        end
-        return plr.Name
-    end
-
-    local function sortPlayerEntries(a, b)
-        local aDisp = string.lower(a.DisplayName)
-        local bDisp = string.lower(b.DisplayName)
-        if aDisp ~= bDisp then
-            return aDisp < bDisp
-        end
-        local aUser = string.lower(a.Username)
-        local bUser = string.lower(b.Username)
-        if aUser ~= bUser then
-            return aUser < bUser
-        end
-        return a.UserId < b.UserId
-    end
-
-    local function copyPlayerList(source)
-        local out = {}
-        for _, entry in ipairs(source) do
-            table.insert(out, {
-                UserId = entry.UserId,
-                Username = entry.Username,
-                DisplayName = entry.DisplayName,
-            })
-        end
-        return out
-    end
-
-    local function clearTargetSelection()
-        State.KillLoop.TargetUserId = nil
-        State.KillLoop.TargetUsername = nil
-        State.KillLoop.TargetDisplayName = nil
-        State.KillLoop.TargetHpPercent = 0
-        State.KillLoop.ActiveToolName = nil
-    end
-
-    local function rebuildPlayerList(excludePlayer)
-        local list = {}
-        local selectedEntry = nil
-        local selectedId = State.KillLoop.TargetUserId
-
-        for _, plr in ipairs(Services.Players:GetPlayers()) do
-            if plr ~= Services.LocalPlayer
-                and plr ~= excludePlayer
-                and plr.Parent == Services.Players
-            then
-                local entry = {
-                    UserId = plr.UserId,
-                    Username = plr.Name,
-                    DisplayName = resolveDisplayName(plr),
-                }
-                table.insert(list, entry)
-                if selectedId ~= nil and plr.UserId == selectedId then
-                    selectedEntry = entry
-                end
-            end
-        end
-
-        table.sort(list, sortPlayerEntries)
-        State.KillLoop.Players = list
-
-        if selectedId ~= nil then
-            if selectedEntry then
-                State.KillLoop.TargetUsername = selectedEntry.Username
-                State.KillLoop.TargetDisplayName = selectedEntry.DisplayName
-            else
-                if Helpers.GetTaskFlag("KillLoop") or State.ActiveKillLoopContext ~= nil then
-                    Core.StopKillLoop("Target left server", false)
-                end
-                clearTargetSelection()
-            end
-        end
-
-        return list
-    end
-
-    local function bindTargetCharacterAdded(targetPlr)
-        Helpers.SetTransientConnection("KillLoopTargetCharAdded", nil)
-        if not Helpers.IsSessionValid()
-            or not targetPlr
-            or targetPlr.Parent ~= Services.Players
-        then
-            return
-        end
-
-        local targetId = targetPlr.UserId
-        Helpers.SetTransientConnection("KillLoopTargetCharAdded", targetPlr.CharacterAdded:Connect(function(newChar)
-            if not Helpers.IsSessionValid() or not Helpers.GetTaskFlag("KillLoop") then
-                return
-            end
-            if State.KillLoop.TargetUserId ~= targetId then
-                return
-            end
-            if newChar and newChar ~= LastDeadCharacter then
-                RespawnSeenChar = newChar
-                RespawnReadyAt = os.clock() + (Constants.KillLoopSettings.RespawnSettleDelay or 0.25)
-            end
-        end))
-    end
-
-    local function isTargetCharacterDead(targetPlr, targetChar, targetHum)
-        if not targetChar
-            or targetChar.Parent == nil
-            or targetPlr.Character ~= targetChar
-        then
-            return true
-        end
-        if not targetHum
-            or targetHum.Parent == nil
-            or targetHum.Health <= 0
-        then
-            return true
-        end
-        local okState, humState = pcall(getHumanoidState, targetHum)
-        if okState and humState == Enum.HumanoidStateType.Dead then
-            return true
-        end
-        return false
-    end
-
-    local function getTargetAliveParts(targetPlr)
-        if not targetPlr or targetPlr.Parent ~= Services.Players then
-            return nil, nil, nil
-        end
-        local char = targetPlr.Character
-        if not char or not char.Parent then
-            return nil, nil, nil
-        end
-        local hum = char:FindFirstChildOfClass("Humanoid")
-        if not hum or not hum.Parent or hum.Health <= 0 then
-            return nil, nil, nil
-        end
-        local okState, humState = pcall(getHumanoidState, hum)
-        if okState and humState == Enum.HumanoidStateType.Dead then
-            return nil, nil, nil
-        end
-        local root = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head")
-        if not root or not root:IsA("BasePart") or not root.Parent then
-            return nil, nil, nil
-        end
-        return char, root, hum
-    end
-
-    local function getToolTouchParts(tool)
-        if not tool or typeof(tool) ~= "Instance" or not tool:IsA("Tool") then
-            return nil
-        end
-
-        local cached = RuntimeCache.KillLoopToolParts[tool]
-        if type(cached) == "table" then
-            local hasValid = false
-            for _, part in ipairs(cached) do
-                if part and part.Parent and part:IsDescendantOf(tool) then
-                    hasValid = true
-                    break
-                end
-            end
-            if hasValid or #cached == 0 then
-                return cached
-            end
-        end
-
-        local maxParts = Constants.KillLoopSettings.MaxTouchParts or 4
-        local parts = {}
-        local handle = tool:FindFirstChild("Handle")
-        if handle and handle:IsA("BasePart") then
-            table.insert(parts, handle)
-        end
-
-        if #parts < maxParts then
-            for _, desc in ipairs(tool:GetDescendants()) do
-                if #parts >= maxParts then
-                    break
-                end
-                if desc:IsA("BasePart") and desc ~= handle then
-                    table.insert(parts, desc)
-                end
-            end
-        end
-
-        RuntimeCache.KillLoopToolParts[tool] = parts
-        return parts
-    end
-
-    local function applyHKillTouchStrike(tool, targetChar, tRoot)
-        if typeof(firetouchinterest) ~= "function" then
-            return
-        end
-        if not tool or not tool.Parent or not tRoot or not tRoot.Parent then
-            return
-        end
-
-        local parts = getToolTouchParts(tool)
-        if not parts or #parts == 0 then
-            return
-        end
-
-        local head = targetChar and targetChar.Parent and targetChar:FindFirstChild("Head") or nil
-        if head and (not head:IsA("BasePart") or head == tRoot or not head.Parent) then
-            head = nil
-        end
-
-        for _, toolPart in ipairs(parts) do
-            if toolPart and toolPart.Parent and toolPart:IsDescendantOf(tool) then
-                pcall(firetouchinterest, tRoot, toolPart, 0)
-                pcall(firetouchinterest, tRoot, toolPart, 1)
-                if head and head.Parent then
-                    pcall(firetouchinterest, head, toolPart, 0)
-                    pcall(firetouchinterest, head, toolPart, 1)
-                end
-            end
-        end
-    end
-
-    local function recordKillAndAdvance(deadChar)
-        Core.CleanupKillLoopCombat()
-
-        if deadChar ~= nil and LastDeadCharacter == deadChar then
-            return true
-        end
-
-        LastDeadCharacter = deadChar
-        State.KillLoop.CompletedKills = State.KillLoop.CompletedKills + 1
-        State.KillLoop.TargetHpPercent = 0
-        RespawnSeenChar = nil
-        RespawnReadyAt = 0
-
-        local completed = State.KillLoop.CompletedKills
-        local total = State.KillLoop.LoopCount
-
-        if completed >= total then
-            Core.StopKillLoop(
-                "Kill Loop completed (" .. tostring(completed) .. "/" .. tostring(total) .. ")",
-                true
-            )
-            return false
-        end
-
-        local now = os.clock()
-        State.KillLoop.Phase = "RESPAWN_WAIT"
-        State.KillLoop.PauseDeadline = now + (Config.KillLoop.RespawnPauseSeconds or 3.0)
-        State.KillLoop.RespawnWaitDeadline = now + (Config.KillLoop.MaxRespawnWaitSeconds or 30.0)
-        setThrottledStatus(
-            string.format("Kill Loop (%d/%d): Respawn pause...", completed, total),
-            true
-        )
-        safeSyncKillLoopState()
-        return true
-    end
-
-    Core.RefreshPlayerList = function()
-        if not Helpers.IsSessionValid() then
-            return {}
-        end
-        rebuildPlayerList(nil)
-        safeSyncKillLoopPlayers()
-        safeSyncKillLoopState()
-        return copyPlayerList(State.KillLoop.Players)
-    end
-
-    Core.GetPlayerList = function()
-        return copyPlayerList(State.KillLoop.Players)
-    end
-
-    Core.InitKillLoop = function()
-        if not Helpers.IsSessionValid() then
-            return
-        end
-
-        State.KillLoop.HKillMode = isHKillEnabled()
-        rebuildPlayerList(nil)
-        safeSyncKillLoopPlayers()
-        safeSyncKillLoopState()
-
-        if KillLoopInitialized then
-            return
-        end
-        KillLoopInitialized = true
-
-        Helpers.AddConnection("Core", Services.Players.PlayerAdded:Connect(function()
-            if not Helpers.IsSessionValid() then
-                return
-            end
-            rebuildPlayerList(nil)
-            safeSyncKillLoopPlayers()
-            safeSyncKillLoopState()
-        end))
-
-        Helpers.AddConnection("Core", Services.Players.PlayerRemoving:Connect(function(plr)
-            if not Helpers.IsSessionValid() then
-                return
-            end
-            local wasTarget = (State.KillLoop.TargetUserId ~= nil
-                and plr ~= nil
-                and plr.UserId == State.KillLoop.TargetUserId)
-
-            if wasTarget then
-                if Helpers.GetTaskFlag("KillLoop")
-                    or State.ActiveKillLoopContext ~= nil
-                    or State.KillLoop.Phase == "ENGAGING"
-                    or State.KillLoop.Phase == "RESPAWN_WAIT"
-                    or State.KillLoop.Phase == "WAITING_RESPAWN"
-                then
-                    Core.StopKillLoop("Target left server", false)
-                end
-                clearTargetSelection()
-            end
-
-            rebuildPlayerList(plr)
-            safeSyncKillLoopPlayers()
-            safeSyncKillLoopState()
-        end))
-    end
-
-    Core.SelectKillLoopTarget = function(userId)
-        if not Helpers.IsSessionValid() then
-            return false
-        end
-
-        if userId == nil then
-            if Helpers.GetTaskFlag("KillLoop") then
-                Core.StopKillLoop("Kill Loop stopped: Target cleared", false)
-            end
-            clearTargetSelection()
-            safeSyncKillLoopPlayers()
-            safeSyncKillLoopState()
-            return false
-        end
-
-        local targetPlr = Helpers.GetPlayerByUserId(userId)
-        if not targetPlr then
-            Core.RefreshPlayerList()
-            return false
-        end
-
-        local targetChanged = (State.KillLoop.TargetUserId ~= targetPlr.UserId)
-        State.KillLoop.TargetUserId = targetPlr.UserId
-        State.KillLoop.TargetUsername = targetPlr.Name
-        State.KillLoop.TargetDisplayName = resolveDisplayName(targetPlr)
-
-        local _, _, targetHum = getTargetAliveParts(targetPlr)
-        State.KillLoop.TargetHpPercent = Helpers.GetPlayerHealthPercent(targetHum)
-
-        if targetChanged then
-            if Helpers.GetTaskFlag("KillLoop") then
-                Core.CleanupKillLoopCombat()
-                State.KillLoop.CompletedKills = 0
-                State.KillLoop.Phase = "ENGAGING"
-                State.KillLoop.PauseDeadline = 0
-                State.KillLoop.RespawnWaitDeadline = 0
-                State.KillLoop.ActiveToolName = nil
-                LastDeadCharacter = nil
-                RespawnSeenChar = nil
-                RespawnReadyAt = 0
-                bindTargetCharacterAdded(targetPlr)
-            elseif State.KillLoop.Phase == "COMPLETED" or State.KillLoop.Phase == "STOPPED" then
-                State.KillLoop.Phase = "IDLE"
-                State.KillLoop.CompletedKills = 0
-            end
-        end
-
-        safeSyncKillLoopPlayers()
-        safeSyncKillLoopState()
-        return true
-    end
-
-    Core.SetKillLoopCount = function(count)
-        local minCount = Config.KillLoop.MinLoopCount or 1
-        local maxCount = Config.KillLoop.MaxLoopCount or 99
-        local parsed = tonumber(count)
-        if parsed ~= nil and parsed == parsed and math.abs(parsed) ~= math.huge then
-            State.KillLoop.LoopCount = math.clamp(math.floor(parsed + 0.5), minCount, maxCount)
-        else
-            State.KillLoop.LoopCount = math.clamp(
-                State.KillLoop.LoopCount or Config.KillLoop.DefaultLoopCount or 5,
-                minCount,
-                maxCount
-            )
-        end
-
-        if Helpers.GetTaskFlag("KillLoop")
-            and State.KillLoop.CompletedKills >= State.KillLoop.LoopCount
-        then
-            Core.StopKillLoop(
-                "Kill Loop completed (" .. tostring(State.KillLoop.CompletedKills) .. "/" .. tostring(State.KillLoop.LoopCount) .. ")",
-                true
-            )
-        else
-            safeSyncKillLoopState()
-        end
-
-        return State.KillLoop.LoopCount
-    end
-
-    Core.SetHKillMode = function(enabled)
-        local boolVal = enabled == true
-        local changed = (isHKillEnabled() ~= boolVal)
-        State.KillLoop.HKillMode = boolVal
-        RuntimeCache.Env.AutoKillLoopHKill = boolVal
-
-        if changed and State.ActiveKillLoopContext ~= nil then
-            Core.CleanupKillLoopCombat()
-        end
-
-        safeSyncKillLoopState()
-        return boolVal
-    end
-
-    Core.ToggleHKillMode = function()
-        return Core.SetHKillMode(not isHKillEnabled())
-    end
-
-    Core.GetKillLoopSnapshot = function()
-        local now = os.clock()
-        local pauseRemaining = 0
-        if State.KillLoop.Phase == "RESPAWN_WAIT" and State.KillLoop.PauseDeadline > now then
-            pauseRemaining = math.max(0, State.KillLoop.PauseDeadline - now)
-        end
-        local respawnRemaining = 0
-        if (State.KillLoop.Phase == "RESPAWN_WAIT" or State.KillLoop.Phase == "WAITING_RESPAWN")
-            and State.KillLoop.RespawnWaitDeadline > now
-        then
-            respawnRemaining = math.max(0, State.KillLoop.RespawnWaitDeadline - now)
-        end
-
-        return {
-            Enabled = Helpers.GetTaskFlag("KillLoop"),
-            HKillMode = isHKillEnabled(),
-            TargetUserId = State.KillLoop.TargetUserId,
-            TargetUsername = State.KillLoop.TargetUsername,
-            TargetDisplayName = State.KillLoop.TargetDisplayName,
-            LoopCount = State.KillLoop.LoopCount,
-            CompletedKills = State.KillLoop.CompletedKills,
-            Phase = State.KillLoop.Phase,
-            TargetHpPercent = State.KillLoop.TargetHpPercent,
-            ActiveToolName = State.KillLoop.ActiveToolName,
-            PauseRemaining = pauseRemaining,
-            RespawnWaitRemaining = respawnRemaining,
-            PlayerCount = #State.KillLoop.Players,
-        }
-    end
-
-    Core.PrepareKillLoopStart = function()
-        if not Helpers.IsSessionValid() then
-            return false, "Session inactive"
-        end
-
-        if State.KillLoop.TargetUserId == nil then
-            return false, "Select a player first"
-        end
-
-        local targetPlr = Helpers.GetPlayerByUserId(State.KillLoop.TargetUserId)
-        if not targetPlr then
-            clearTargetSelection()
-            Core.RefreshPlayerList()
-            return false, "Select a player first"
-        end
-
-        State.KillLoop.TargetUsername = targetPlr.Name
-        State.KillLoop.TargetDisplayName = resolveDisplayName(targetPlr)
-
-        local minCount = Config.KillLoop.MinLoopCount or 1
-        local maxCount = Config.KillLoop.MaxLoopCount or 99
-        State.KillLoop.LoopCount = math.clamp(
-            math.floor((State.KillLoop.LoopCount or Config.KillLoop.DefaultLoopCount or 5) + 0.5),
-            minCount,
-            maxCount
-        )
-
-        State.KillLoop.CompletedKills = 0
-        State.KillLoop.Phase = "ENGAGING"
-        State.KillLoop.PauseDeadline = 0
-        State.KillLoop.RespawnWaitDeadline = 0
-        State.KillLoop.ActiveToolName = nil
-        State.KillLoop.HKillMode = isHKillEnabled()
-
-        LastDeadCharacter = nil
-        RespawnSeenChar = nil
-        RespawnReadyAt = 0
-        LastToolWarnTime = 0
-        LastStatusUpdateTime = 0
-        LastUiSyncTime = 0
-
-        local _, _, targetHum = getTargetAliveParts(targetPlr)
-        State.KillLoop.TargetHpPercent = Helpers.GetPlayerHealthPercent(targetHum)
-
-        bindTargetCharacterAdded(targetPlr)
-        return true, nil
-    end
-
-    Core.IsKillLoopMidAction = function(root)
-        if not Helpers.IsSessionValid() or root == nil then
-            return false
-        end
-        return Helpers.GetTaskFlag("KillLoop") and State.KillLoop.Phase == "ENGAGING"
-    end
-
-    Core.CleanupKillLoopCombat = function()
-        Helpers.SetTransientConnection("KillLoopRenderStepped", nil)
-
-        local ctx = State.ActiveKillLoopContext
-        State.ActiveKillLoopContext = nil
-
-        if ctx then
-            if ctx.humanoid and ctx.humanoid.Parent then
-                local nextAutoRotate = true
-                if ctx.origAutoRotate ~= nil then
-                    nextAutoRotate = ctx.origAutoRotate
-                end
-                pcall(setAutoRotate, ctx.humanoid, nextAutoRotate)
-            end
-
-            local cam = Helpers.GetCamera()
-            if cam and ctx.origCamType ~= nil then
-                pcall(setCameraType, cam, ctx.origCamType)
-            end
-
-            if ctx.origMouseBehavior ~= nil then
-                pcall(setMouseBehavior, ctx.origMouseBehavior)
-            end
-
-            if ctx.tRoot and ctx.tRoot.Parent and ctx.origSize ~= nil and ctx.origTrans ~= nil then
-                pcall(setTargetHitbox, ctx.tRoot, ctx.origSize, ctx.origTrans)
-            end
-
-            if ctx.tool and ctx.tool.Parent then
-                pcall(ctx.tool.Deactivate, ctx.tool)
-            end
-
-            if ctx.rootPart and ctx.rootPart.Parent then
-                pcall(zeroRootVelocity, ctx.rootPart)
-            end
-        end
-
-        if State.ActiveTween == nil and State.ActiveExecuteContext == nil then
-            State.IsMoving = false
-            if type(Core.RestoreNoclip) == "function" then
-                pcall(Core.RestoreNoclip)
-            end
-        end
-    end
-
-    Core.CleanupKillLoop = function(fullReset)
-        Core.CleanupKillLoopCombat()
-        Helpers.SetTransientConnection("KillLoopTargetCharAdded", nil)
-
-        LastDeadCharacter = nil
-        RespawnSeenChar = nil
-        RespawnReadyAt = 0
-        LastToolWarnTime = 0
-        LastStatusUpdateTime = 0
-        LastUiSyncTime = 0
-
-        State.KillLoop.PauseDeadline = 0
-        State.KillLoop.RespawnWaitDeadline = 0
-        State.KillLoop.ActiveToolName = nil
-
-        if fullReset == true then
-            KillLoopInitialized = false
-            clearTargetSelection()
-            State.KillLoop.CompletedKills = 0
-            State.KillLoop.HKillMode = false
-            State.KillLoop.Phase = "IDLE"
-            table.clear(State.KillLoop.Players)
-            table.clear(RuntimeCache.KillLoopToolParts)
-        elseif not IsStopping then
-            State.KillLoop.Phase = "IDLE"
-        end
-    end
-
-    Core.StopKillLoop = function(reasonMsg, isCompleted)
-        if IsStopping then
-            return
-        end
-        IsStopping = true
-
-        local okStop, errStop = pcall(function()
-            State.KillLoop.Phase = (isCompleted == true) and "COMPLETED" or "STOPPED"
-            Core.CleanupKillLoop(false)
-
-            if Helpers.GetTaskFlag("KillLoop") then
-                if type(Core.SetTaskEnabled) == "function" then
-                    Core.SetTaskEnabled("KillLoop", false)
-                else
-                    Helpers.SetTaskFlag("KillLoop", false)
-                end
-            end
-
-            if type(reasonMsg) == "string" and reasonMsg ~= "" then
-                Helpers.SetStatus(reasonMsg)
-            end
-
-            safeSyncKillLoopState()
-            safeSyncToggles()
-        end)
-
-        IsStopping = false
-        if not okStop then
-            warn("[KillLoop] StopKillLoop error: " .. tostring(errStop))
-        end
-    end
-
-    Core.CheckAndKillLoop = function()
-        if not Helpers.IsSessionValid() or not Helpers.GetTaskFlag("KillLoop") then
-            return false
-        end
-
-        local targetPlr = Helpers.GetPlayerByUserId(State.KillLoop.TargetUserId)
-        if not targetPlr then
-            Core.StopKillLoop("Target left server", false)
-            return false
-        end
-
-        if State.KillLoop.CompletedKills >= State.KillLoop.LoopCount then
-            Core.StopKillLoop(
-                "Kill Loop completed (" .. tostring(State.KillLoop.CompletedKills) .. "/" .. tostring(State.KillLoop.LoopCount) .. ")",
-                true
-            )
-            return false
-        end
-
-        -- Non-blocking RESPAWN_WAIT (3.0s) ve WAITING_RESPAWN (30.0s) fazları
-        if State.KillLoop.Phase == "RESPAWN_WAIT" or State.KillLoop.Phase == "WAITING_RESPAWN" then
-            local now = os.clock()
-            local liveChar, liveRoot, liveHum = getTargetAliveParts(targetPlr)
-
-            if liveChar and liveRoot and liveHum and liveChar ~= LastDeadCharacter then
-                if RespawnSeenChar ~= liveChar then
-                    RespawnSeenChar = liveChar
-                    RespawnReadyAt = now + (Constants.KillLoopSettings.RespawnSettleDelay or 0.25)
-                end
-
-                local nextHp = Helpers.GetPlayerHealthPercent(liveHum)
-                if State.KillLoop.TargetHpPercent ~= nextHp then
-                    State.KillLoop.TargetHpPercent = nextHp
-                    safeSyncKillLoopState()
-                end
-
-                if now >= RespawnReadyAt then
-                    State.KillLoop.Phase = "ENGAGING"
-                    State.KillLoop.PauseDeadline = 0
-                    State.KillLoop.RespawnWaitDeadline = 0
-                    RespawnSeenChar = nil
-                    RespawnReadyAt = 0
-                    safeSyncKillLoopState()
-                    return true
-                end
-
-                return false
-            end
-
-            if State.KillLoop.TargetHpPercent ~= 0 then
-                State.KillLoop.TargetHpPercent = 0
-                safeSyncKillLoopState()
-            end
-
-            if State.KillLoop.Phase == "RESPAWN_WAIT" and now >= State.KillLoop.PauseDeadline then
-                State.KillLoop.Phase = "WAITING_RESPAWN"
-                safeSyncKillLoopState()
-            end
-
-            if State.KillLoop.RespawnWaitDeadline > 0 and now >= State.KillLoop.RespawnWaitDeadline then
-                Core.StopKillLoop("Kill Loop stopped: Respawn timeout", false)
-                return false
-            end
-
-            local remWait = 0
-            local phaseLabel = "Waiting respawn"
-            if State.KillLoop.Phase == "RESPAWN_WAIT" then
-                remWait = math.max(0, State.KillLoop.PauseDeadline - now)
-                phaseLabel = "Respawn pause"
-            else
-                remWait = math.max(0, State.KillLoop.RespawnWaitDeadline - now)
-            end
-
-            setThrottledStatus(
-                string.format(
-                    "Kill Loop (%d/%d): %s %.1fs",
-                    State.KillLoop.CompletedKills,
-                    State.KillLoop.LoopCount,
-                    phaseLabel,
-                    remWait
-                ),
-                false
-            )
-            if (now - LastUiSyncTime) >= (Constants.KillLoopSettings.StatusThrottle or 0.25) then
-                LastUiSyncTime = now
-                safeSyncKillLoopState()
-            end
-            return false
-        end
-
-        if State.KillLoop.Phase ~= "ENGAGING" then
-            State.KillLoop.Phase = "ENGAGING"
-            safeSyncKillLoopState()
-        end
-
-        local myInitChar, myInitRoot, myInitHum = Helpers.GetCharacterParts()
-        if not myInitChar or not myInitRoot or not myInitHum then
-            return false
-        end
-
-        local targetChar, tRoot, targetHum = getTargetAliveParts(targetPlr)
-        if not targetChar or not tRoot or not targetHum then
-            local nowWait = os.clock()
-            local rawChar = targetPlr.Character
-            local rawHum = (rawChar and rawChar.Parent) and rawChar:FindFirstChildOfClass("Humanoid") or nil
-            if rawChar ~= nil and rawHum ~= nil and isTargetCharacterDead(targetPlr, rawChar, rawHum) then
-                LastDeadCharacter = rawChar
-            end
-            RespawnSeenChar = nil
-            RespawnReadyAt = 0
-            State.KillLoop.TargetHpPercent = 0
-            State.KillLoop.Phase = "WAITING_RESPAWN"
-            State.KillLoop.PauseDeadline = 0
-            State.KillLoop.RespawnWaitDeadline = nowWait + (Config.KillLoop.MaxRespawnWaitSeconds or 30.0)
-            setThrottledStatus(
-                string.format(
-                    "Kill Loop (%d/%d): Waiting for target spawn...",
-                    State.KillLoop.CompletedKills,
-                    State.KillLoop.LoopCount
-                ),
-                true
-            )
-            safeSyncKillLoopState()
-            return false
-        end
-
-        if not Helpers.IsSafePos(tRoot.Position, myInitRoot.Position) then
-            setThrottledStatus("Kill Loop: Target in unsafe position", false)
-            return false
-        end
-
-        local initHp = Helpers.GetPlayerHealthPercent(targetHum)
-        if State.KillLoop.TargetHpPercent ~= initHp then
-            State.KillLoop.TargetHpPercent = initHp
-            safeSyncKillLoopState()
-        end
-
-        local hkillActive = isHKillEnabled()
-        local tool = nil
-        if hkillActive then
-            if type(Core.EquipHKillTool) == "function" then
-                local okEquip, resTool = pcall(Core.EquipHKillTool)
-                if okEquip then
-                    tool = resTool
-                end
-            elseif type(Core.EquipWeapon) == "function" then
-                local okEquip, resTool = pcall(Core.EquipWeapon)
-                if okEquip then
-                    tool = resTool
-                end
-            end
-        elseif type(Core.EquipWeapon) == "function" then
-            local okEquip, resTool = pcall(Core.EquipWeapon)
-            if okEquip then
-                tool = resTool
-            end
-        end
-
-        if not tool or typeof(tool) ~= "Instance" or not tool:IsA("Tool") then
-            State.KillLoop.ActiveToolName = nil
-            local nowWarn = os.clock()
-            if (nowWarn - LastToolWarnTime) >= 0.5 then
-                LastToolWarnTime = nowWarn
-                if hkillActive then
-                    Helpers.SetStatus("HKill: Combat tool not found")
-                else
-                    Helpers.SetStatus("Kill Loop: Weapon not found")
-                end
-                safeSyncKillLoopState()
-            end
-            return false
-        end
-
-        if tool.Parent ~= myInitChar then
-            local equipped, waitReason = Helpers.WaitUntil(function(liveChar)
-                if targetPlr.Parent ~= Services.Players
-                    or State.KillLoop.TargetUserId ~= targetPlr.UserId
-                    or isTargetCharacterDead(targetPlr, targetChar, targetHum)
-                then
-                    return true
-                end
-                return tool.Parent == liveChar
-            end, Constants.KillLoopSettings.EquipMaxWait or 0.45, Constants.Timing.PollFast, "KillLoop")
-
-            if waitReason == "aborted" or not Helpers.IsSessionValid() or not Helpers.GetTaskFlag("KillLoop") then
-                return false
-            end
-            if targetPlr.Parent ~= Services.Players then
-                Core.StopKillLoop("Target left server", false)
-                return false
-            end
-            if State.KillLoop.TargetUserId ~= targetPlr.UserId then
-                return false
-            end
-
-            if not equipped or tool.Parent ~= Services.LocalPlayer.Character then
-                local retryChar, _, retryHum = Helpers.GetCharacterParts()
-                if retryChar and retryHum and tool.Parent ~= retryChar and tool.Parent ~= nil then
-                    pcall(equipToolSafe, retryHum, tool)
-                    Helpers.WaitUntil(function(liveChar)
-                        return targetPlr.Parent ~= Services.Players or tool.Parent == liveChar
-                    end, 0.15, Constants.Timing.PollFast, "KillLoop")
-                end
-            end
-        end
-
-        if not Helpers.IsSessionValid() or not Helpers.GetTaskFlag("KillLoop") then
-            return false
-        end
-        if targetPlr.Parent ~= Services.Players then
-            Core.StopKillLoop("Target left server", false)
-            return false
-        end
-        if State.KillLoop.TargetUserId ~= targetPlr.UserId then
-            return false
-        end
-
-        local myChar, rootPart, humanoid = Helpers.GetCharacterParts()
-        if not myChar or not rootPart or not humanoid then
-            return false
-        end
-        if tool.Parent ~= myChar then
-            return false
-        end
-
-        targetChar, tRoot, targetHum = getTargetAliveParts(targetPlr)
-        if not targetChar or not tRoot or not targetHum then
-            return false
-        end
-
-        State.KillLoop.ActiveToolName = tool.Name
-
-        if State.ActiveExecuteContext ~= nil and type(Core.CleanupExecute) == "function" then
-            pcall(Core.CleanupExecute)
-        end
-        if (State.ActiveTween ~= nil or State.ActiveMoveRoot ~= nil) and type(Core.CancelMovement) == "function" then
-            pcall(Core.CancelMovement)
-        end
-
-        local approachDist = Config.KillLoop.ApproachDistance or 35.0
-        local distToTarget = (rootPart.Position - tRoot.Position).Magnitude
-        if distToTarget > approachDist and type(Core.MoveToPosition) == "function" then
-            setThrottledStatus(
-                string.format(
-                    "%s (%d/%d): Approaching %s",
-                    hkillActive and "HKill" or "Kill Loop",
-                    State.KillLoop.CompletedKills,
-                    State.KillLoop.LoopCount,
-                    State.KillLoop.TargetDisplayName or targetPlr.Name
-                ),
-                false
-            )
-            Core.MoveToPosition(tRoot.Position, 1.35, "KillLoop")
-
-            if not Helpers.IsSessionValid() or not Helpers.GetTaskFlag("KillLoop") then
-                return false
-            end
-            if targetPlr.Parent ~= Services.Players then
-                Core.StopKillLoop("Target left server", false)
-                return false
-            end
-            if State.KillLoop.TargetUserId ~= targetPlr.UserId then
-                return false
-            end
-
-            myChar, rootPart, humanoid = Helpers.GetCharacterParts()
-            if not myChar or not rootPart or not humanoid then
-                return false
-            end
-
-            targetChar, tRoot, targetHum = getTargetAliveParts(targetPlr)
-            if not targetChar or not tRoot or not targetHum then
-                return false
-            end
-
-            if tool.Parent ~= myChar then
-                if tool.Parent ~= nil then
-                    pcall(equipToolSafe, humanoid, tool)
-                    Helpers.WaitUntil(function(liveChar)
-                        return targetPlr.Parent ~= Services.Players or tool.Parent == liveChar
-                    end, 0.2, Constants.Timing.PollFast, "KillLoop")
-                end
-                if not Helpers.IsSessionValid() or not Helpers.GetTaskFlag("KillLoop") then
-                    return false
-                end
-                if targetPlr.Parent ~= Services.Players then
-                    Core.StopKillLoop("Target left server", false)
-                    return false
-                end
-                myChar, rootPart, humanoid = Helpers.GetCharacterParts()
-                if not myChar or not rootPart or not humanoid or tool.Parent ~= myChar then
-                    return false
-                end
-                targetChar, tRoot, targetHum = getTargetAliveParts(targetPlr)
-                if not targetChar or not tRoot or not targetHum then
-                    return false
-                end
-            end
-        end
-
-        if type(Core.EnsureUnsit) == "function"
-            and not Core.EnsureUnsit(humanoid, myChar, rootPart, "KillLoop")
-        then
-            return false
-        end
-
-        if not Helpers.IsSessionValid() or not Helpers.GetTaskFlag("KillLoop") then
-            return false
-        end
-        if targetPlr.Parent ~= Services.Players then
-            Core.StopKillLoop("Target left server", false)
-            return false
-        end
-        if State.KillLoop.TargetUserId ~= targetPlr.UserId then
-            return false
-        end
-
-        myChar, rootPart, humanoid = Helpers.GetCharacterParts()
-        if not myChar or not rootPart or not humanoid or tool.Parent ~= myChar then
-            return false
-        end
-
-        targetChar, tRoot, targetHum = getTargetAliveParts(targetPlr)
-        if not targetChar or not tRoot or not targetHum then
-            return false
-        end
-        if not Helpers.IsSafePos(tRoot.Position, rootPart.Position) then
-            return false
-        end
-
-        if State.ActiveExecuteContext ~= nil and type(Core.CleanupExecute) == "function" then
-            pcall(Core.CleanupExecute)
-        end
-        if State.ActiveKillLoopContext ~= nil then
-            Core.CleanupKillLoopCombat()
-        end
-
-        if hkillActive then
-            getToolTouchParts(tool)
-        end
-
-        local cam = Helpers.GetCamera()
-        local origAutoRotate = humanoid.AutoRotate
-        local origSize = tRoot.Size
-        local origTrans = tRoot.Transparency
-        local origCamType = cam and cam.CameraType or Enum.CameraType.Custom
-        local origMouseBehavior = Services.UserInputService.MouseBehavior
-
-        local killCtx = {
-            humanoid = humanoid,
-            rootPart = rootPart,
-            origAutoRotate = origAutoRotate,
-            origCamType = origCamType,
-            origMouseBehavior = origMouseBehavior,
-            tRoot = tRoot,
-            origSize = origSize,
-            origTrans = origTrans,
-            tool = tool,
-            targetPlr = targetPlr,
-            targetChar = targetChar,
-            targetHum = targetHum,
-        }
-        State.ActiveKillLoopContext = killCtx
-        State.IsMoving = true
-
-        local standDist = hkillActive
-            and (Config.KillLoop.HKillStandDistance or 2.6)
-            or (Config.KillLoop.StandardStandDistance or 8.0)
-        local fallbackStandOffset = Vector3.new(0, 0, standDist)
-        local hitboxSize = Constants.KillLoopSettings.HitboxExpandSize or Vector3.new(5, 5, 5)
-        local velLead = hkillActive and 0.06 or 0.08
-
-        pcall(setAutoRotate, humanoid, false)
-        pcall(setTargetHitbox, tRoot, hitboxSize, 1)
-        local liveInitCam = Helpers.GetCamera()
-        if liveInitCam then
-            pcall(setCameraType, liveInitCam, Enum.CameraType.Scriptable)
-        end
-        pcall(setMouseBehavior, Enum.MouseBehavior.LockCenter)
-
-        Helpers.SetTransientConnection("KillLoopRenderStepped", Services.RunService.RenderStepped:Connect(function()
-            if State.ActiveKillLoopContext ~= killCtx then
-                return
-            end
-            if not Helpers.IsSessionValid() or not Helpers.GetTaskFlag("KillLoop") then
-                return
-            end
-            if Services.LocalPlayer.Character ~= myChar
-                or not myChar.Parent
-                or not rootPart.Parent
-                or not humanoid.Parent
-                or humanoid.Health <= 0
-                or tool.Parent ~= myChar
-            then
-                return
-            end
-            if targetPlr.Parent ~= Services.Players
-                or targetPlr.Character ~= targetChar
-                or not targetChar.Parent
-                or not tRoot.Parent
-                or not targetHum.Parent
-                or targetHum.Health <= 0
-            then
-                return
-            end
-
-            local velocity = tRoot.AssemblyLinearVelocity
-            local vx, vy, vz = velocity.X, velocity.Y, velocity.Z
-            if vx ~= vx or vy ~= vy or vz ~= vz
-                or math.abs(vx) == math.huge
-                or math.abs(vy) == math.huge
-                or math.abs(vz) == math.huge
-            then
-                velocity = Vector3.zero
-            else
-                local speed = velocity.Magnitude
-                if speed > MAX_TARGET_VELOCITY then
-                    velocity = velocity.Unit * MAX_TARGET_VELOCITY
-                end
-            end
-
-            local aimPos = tRoot.Position + (velocity * velLead)
-            local forwardDir = tRoot.CFrame.LookVector
-            local flatDir = Vector3.new(forwardDir.X, 0, forwardDir.Z)
-            local standOffset = flatDir.Magnitude > 0.05 and (-flatDir.Unit * standDist) or fallbackStandOffset
-            local standPos = Vector3.new(aimPos.X + standOffset.X, aimPos.Y, aimPos.Z + standOffset.Z)
-            if not ((standPos - aimPos).Magnitude > 0.1) then
-                standPos = aimPos + fallbackStandOffset
-            end
-
-            if not Helpers.IsSafePos(aimPos, rootPart.Position)
-                or not Helpers.IsSafePos(standPos, rootPart.Position)
-            then
-                return
-            end
-
-            pcall(applyAimFrame, rootPart, standPos, aimPos)
-        end))
-
-        Services.RunService.RenderStepped:Wait()
-
-        local engageStart = os.clock()
-        local lastHpDropTime = engageStart
-        local lastObservedHp = targetHum.Health
-        local attackStep = hkillActive
-            and (Constants.KillLoopSettings.HKillAttackStep or 0.06)
-            or (Constants.KillLoopSettings.AttackStep or 0.03)
-        local stallTimeout = Constants.KillLoopSettings.StallTimeout or 6.0
-        local engagementTimeout = Constants.KillLoopSettings.EngagementTimeout or 18.0
-        local targetLeft = false
-        local targetDied = false
-        local modePrefix = hkillActive and "HKill" or "Kill Loop"
-        local targetLabel = State.KillLoop.TargetDisplayName or targetPlr.Name
-
-        while Helpers.IsSessionValid()
-            and Helpers.GetTaskFlag("KillLoop")
-            and State.ActiveKillLoopContext == killCtx
-            and State.KillLoop.TargetUserId == targetPlr.UserId
-            and isHKillEnabled() == hkillActive
-            and Services.LocalPlayer.Character == myChar
-            and myChar.Parent
-            and rootPart.Parent
-            and humanoid.Parent
-            and humanoid.Health > 0
-            and tool.Parent == myChar
-        do
-            if targetPlr.Parent ~= Services.Players then
-                targetLeft = true
-                break
-            end
-
-            if isTargetCharacterDead(targetPlr, targetChar, targetHum) then
-                targetDied = true
-                break
-            end
-
-            if not tRoot.Parent or not Helpers.IsSafePos(tRoot.Position, rootPart.Position) then
-                break
-            end
-
-            local curHealth = targetHum.Health
-            local curHpPct = Helpers.GetPlayerHealthPercent(targetHum)
-            if State.KillLoop.TargetHpPercent ~= curHpPct then
-                State.KillLoop.TargetHpPercent = curHpPct
-                safeSyncKillLoopState()
-            end
-
-            local loopNow = os.clock()
-            if type(curHealth) == "number" and curHealth == curHealth then
-                if curHealth < (lastObservedHp - 0.05) then
-                    lastObservedHp = curHealth
-                    lastHpDropTime = loopNow
-                elseif curHealth > lastObservedHp then
-                    lastObservedHp = curHealth
-                end
-            end
-
-            if (loopNow - lastHpDropTime) >= stallTimeout
-                or (loopNow - engageStart) >= engagementTimeout
-            then
-                break
-            end
-
-            setThrottledStatus(
-                string.format(
-                    "%s (%d/%d): %s (%d%%)",
-                    modePrefix,
-                    State.KillLoop.CompletedKills,
-                    State.KillLoop.LoopCount,
-                    targetLabel,
-                    curHpPct
-                ),
-                false
-            )
-
-            State.IsMoving = true
-            pcall(tool.Activate, tool)
-            if hkillActive then
-                applyHKillTouchStrike(tool, targetChar, tRoot)
-            end
-
-            task.wait(attackStep)
-        end
-
-        if State.ActiveKillLoopContext == killCtx then
-            Core.CleanupKillLoopCombat()
-        end
-
-        if not Helpers.IsSessionValid() then
-            return false
-        end
-
-        if targetLeft or targetPlr.Parent ~= Services.Players then
-            if Helpers.GetTaskFlag("KillLoop") then
-                Core.StopKillLoop("Target left server", false)
-            end
-            return false
-        end
-
-        if not targetDied and isTargetCharacterDead(targetPlr, targetChar, targetHum) then
-            targetDied = true
-        end
-
-        if targetDied
-            and Helpers.GetTaskFlag("KillLoop")
-            and State.KillLoop.TargetUserId == targetPlr.UserId
-        then
-            return recordKillAndAdvance(targetChar)
-        end
-
-        return false
-    end
-end
-
--- ============================================================================
 -- [MODULE: 03_ui.lua]
 -- ============================================================================
 -- ============================================================================
@@ -6063,47 +6092,49 @@ end
 -- ============================================================================
 
 do
-    local DEFAULT_GUI_NAME = "SGX_Guard_V3_8_UI"
-    local LEGACY_GUI_PREFIX = "SGX_Guard_V3.8_"
+    local Layout = {
+        DefaultGuiName = "SGX_Guard_V3_8_UI",
+        LegacyGuiPrefix = "SGX_Guard_V3.8_",
+        BaseWidth = 340,
+        BaseHeight = 410,
+        MinScale = 0.58,
+        MaxScale = 1,
+        ViewportMargin = 24,
+        DragThresholdMouse = 6,
+        DragThresholdTouch = 14,
+        ButtonTweenInfo = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+        TabTasks = "Tasks",
+        TabKillLoop = "KillLoop",
+    }
 
-    local BASE_WIDTH = 340
-    local BASE_HEIGHT = 410
-    local MIN_SCALE = 0.58
-    local MAX_SCALE = 1
-    local VIEWPORT_MARGIN = 24
-    local DRAG_THRESHOLD_MOUSE = 6
-    local DRAG_THRESHOLD_TOUCH = 14
-    local BUTTON_TWEEN_INFO = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-
-    local TAB_TASKS = "Tasks"
-    local TAB_KILLLOOP = "KillLoop"
-
-    local COLOR_BG = Color3.fromRGB(20, 22, 28)
-    local COLOR_TOPBAR = Color3.fromRGB(0, 180, 80)
-    local COLOR_CLOSE = Color3.fromRGB(150, 30, 50)
-    local COLOR_STATUS_BG = Color3.fromRGB(28, 31, 40)
-    local COLOR_STATUS_TEXT = Color3.fromRGB(255, 205, 85)
-    local COLOR_FLOAT_BG = Color3.fromRGB(30, 33, 42)
-    local COLOR_FLOAT_ACCENT = Color3.fromRGB(0, 255, 100)
-    local COLOR_TOGGLE_ON = Color3.fromRGB(46, 170, 95)
-    local COLOR_TOGGLE_OFF = Color3.fromRGB(180, 50, 60)
-    local COLOR_HKILL_ON = Color3.fromRGB(215, 115, 35)
-    local COLOR_HKILL_OFF = Color3.fromRGB(45, 50, 64)
-    local COLOR_MODE_BG = Color3.fromRGB(45, 50, 64)
-    local COLOR_MODE_TEXT = Color3.fromRGB(230, 235, 245)
-    local COLOR_HINT_BG = Color3.fromRGB(25, 28, 36)
-    local COLOR_HINT_TEXT = Color3.fromRGB(150, 158, 175)
-    local COLOR_TAB_ACTIVE = Color3.fromRGB(38, 44, 58)
-    local COLOR_TAB_INACTIVE = Color3.fromRGB(26, 29, 38)
-    local COLOR_TAB_TEXT_INACTIVE = Color3.fromRGB(165, 172, 188)
-    local COLOR_ROW_BG = Color3.fromRGB(33, 37, 48)
-    local COLOR_ROW_SELECTED = Color3.fromRGB(28, 86, 56)
-    local COLOR_ROW_STROKE = Color3.fromRGB(52, 58, 74)
-    local COLOR_SUBTEXT = Color3.fromRGB(172, 180, 198)
-    local COLOR_PHASE_ACTIVE = Color3.fromRGB(105, 230, 145)
-    local COLOR_PHASE_WAIT = Color3.fromRGB(255, 196, 86)
-    local COLOR_PHASE_DONE = Color3.fromRGB(110, 210, 255)
-    local COLOR_WHITE = Color3.fromRGB(255, 255, 255)
+    local Palette = {
+        Bg = Color3.fromRGB(20, 22, 28),
+        TopBar = Color3.fromRGB(0, 180, 80),
+        Close = Color3.fromRGB(150, 30, 50),
+        StatusBg = Color3.fromRGB(28, 31, 40),
+        StatusText = Color3.fromRGB(255, 205, 85),
+        FloatBg = Color3.fromRGB(30, 33, 42),
+        FloatAccent = Color3.fromRGB(0, 255, 100),
+        ToggleOn = Color3.fromRGB(46, 170, 95),
+        ToggleOff = Color3.fromRGB(180, 50, 60),
+        HKillOn = Color3.fromRGB(215, 115, 35),
+        HKillOff = Color3.fromRGB(45, 50, 64),
+        ModeBg = Color3.fromRGB(45, 50, 64),
+        ModeText = Color3.fromRGB(230, 235, 245),
+        HintBg = Color3.fromRGB(25, 28, 36),
+        HintText = Color3.fromRGB(150, 158, 175),
+        TabActive = Color3.fromRGB(38, 44, 58),
+        TabInactive = Color3.fromRGB(26, 29, 38),
+        TabTextInactive = Color3.fromRGB(165, 172, 188),
+        RowBg = Color3.fromRGB(33, 37, 48),
+        RowSelected = Color3.fromRGB(28, 86, 56),
+        RowStroke = Color3.fromRGB(52, 58, 74),
+        SubText = Color3.fromRGB(172, 180, 198),
+        PhaseActive = Color3.fromRGB(105, 230, 145),
+        PhaseWait = Color3.fromRGB(255, 196, 86),
+        PhaseDone = Color3.fromRGB(110, 210, 255),
+        White = Color3.fromRGB(255, 255, 255),
+    }
 
     local TASK_SPECS = {
         {
@@ -6132,27 +6163,29 @@ do
         },
     }
 
-    local screenGui = nil
-    local mainFrame = nil
-    local mainScale = nil
-    local floatingBtn = nil
-    local statusLabel = nil
-    local modeBtn = nil
-    local tasksTabBtn = nil
-    local killLoopTabBtn = nil
-    local tasksTabAccent = nil
-    local killLoopTabAccent = nil
-    local tasksTabDot = nil
-    local killLoopTabDot = nil
-    local tasksContainer = nil
-    local killLoopContainer = nil
-    local targetNameLabel = nil
-    local progressLabel = nil
-    local playerListFrame = nil
-    local emptyPlayersLabel = nil
-    local loopCountBox = nil
-    local hkillBtn = nil
-    local killLoopToggleBtn = nil
+    local Refs = {
+        screenGui = nil,
+        mainFrame = nil,
+        mainScale = nil,
+        floatingBtn = nil,
+        statusLabel = nil,
+        modeBtn = nil,
+        tasksTabBtn = nil,
+        killLoopTabBtn = nil,
+        tasksTabAccent = nil,
+        killLoopTabAccent = nil,
+        tasksTabDot = nil,
+        killLoopTabDot = nil,
+        tasksContainer = nil,
+        killLoopContainer = nil,
+        targetNameLabel = nil,
+        progressLabel = nil,
+        playerListFrame = nil,
+        emptyPlayersLabel = nil,
+        loopCountBox = nil,
+        hkillBtn = nil,
+        killLoopToggleBtn = nil,
+    }
 
     local taskButtons = {}
     local playerRowItems = {}
@@ -6188,7 +6221,7 @@ do
         if Constants and type(Constants.GuiName) == "string" and #Constants.GuiName > 0 then
             return Constants.GuiName
         end
-        return DEFAULT_GUI_NAME
+        return Layout.DefaultGuiName
     end
 
     local function getToggleKeyCode()
@@ -6266,7 +6299,7 @@ do
                 local okTween, newTween = pcall(function()
                     return tweenSvc:Create(
                         btnObj,
-                        BUTTON_TWEEN_INFO,
+                        Layout.ButtonTweenInfo,
                         { BackgroundColor3 = targetColor }
                     )
                 end)
@@ -6395,9 +6428,9 @@ do
 
     local function resolveTabName(tabName)
         if type(tabName) == "string" and string.lower(tabName) == "killloop" then
-            return TAB_KILLLOOP
+            return Layout.TabKillLoop
         end
-        return TAB_TASKS
+        return Layout.TabTasks
     end
 
     local function updateTabIndicators()
@@ -6409,20 +6442,20 @@ do
         end
         local killLoopActive = isTaskEnabledSafe("KillLoop")
 
-        if tasksTabBtn and tasksTabBtn.Parent then
-            tasksTabBtn.Text = activeTaskCount > 0
+        if Refs.tasksTabBtn and Refs.tasksTabBtn.Parent then
+            Refs.tasksTabBtn.Text = activeTaskCount > 0
                 and ("TASKS (" .. tostring(activeTaskCount) .. ")")
                 or "TASKS"
         end
-        if tasksTabDot and tasksTabDot.Parent then
-            tasksTabDot.Visible = activeTaskCount > 0
+        if Refs.tasksTabDot and Refs.tasksTabDot.Parent then
+            Refs.tasksTabDot.Visible = activeTaskCount > 0
         end
 
-        if killLoopTabBtn and killLoopTabBtn.Parent then
-            killLoopTabBtn.Text = killLoopActive and "KILL LOOP • ON" or "KILL LOOP"
+        if Refs.killLoopTabBtn and Refs.killLoopTabBtn.Parent then
+            Refs.killLoopTabBtn.Text = killLoopActive and "KILL LOOP • ON" or "KILL LOOP"
         end
-        if killLoopTabDot and killLoopTabDot.Parent then
-            killLoopTabDot.Visible = killLoopActive
+        if Refs.killLoopTabDot and Refs.killLoopTabDot.Parent then
+            Refs.killLoopTabDot.Visible = killLoopActive
         end
     end
 
@@ -6433,11 +6466,11 @@ do
                 local isSelected = selectedUserId ~= nil and userId == selectedUserId
                 setButtonColor(
                     btnObj,
-                    isSelected and COLOR_ROW_SELECTED or COLOR_ROW_BG,
+                    isSelected and Palette.RowSelected or Palette.RowBg,
                     animate
                 )
                 if rowData.stroke and rowData.stroke.Parent then
-                    rowData.stroke.Color = isSelected and COLOR_TOPBAR or COLOR_ROW_STROKE
+                    rowData.stroke.Color = isSelected and Palette.TopBar or Palette.RowStroke
                     rowData.stroke.Thickness = isSelected and 1.5 or 1
                 end
                 if rowData.badge and rowData.badge.Parent then
@@ -6467,56 +6500,56 @@ do
 
     local function getPhaseTextColor(phase)
         if phase == "ENGAGING" then
-            return COLOR_PHASE_ACTIVE
+            return Palette.PhaseActive
         elseif phase == "RESPAWN_WAIT" or phase == "WAITING_RESPAWN" then
-            return COLOR_PHASE_WAIT
+            return Palette.PhaseWait
         elseif phase == "COMPLETED" then
-            return COLOR_PHASE_DONE
+            return Palette.PhaseDone
         end
-        return COLOR_STATUS_TEXT
+        return Palette.StatusText
     end
 
     local function syncKillLoopStateInternal(animate)
         local snap = getKillLoopSnapshot()
 
-        if targetNameLabel and targetNameLabel.Parent then
-            targetNameLabel.Text = formatTargetLabel(snap)
+        if Refs.targetNameLabel and Refs.targetNameLabel.Parent then
+            Refs.targetNameLabel.Text = formatTargetLabel(snap)
         end
 
-        if progressLabel and progressLabel.Parent then
-            progressLabel.Text = string.format(
+        if Refs.progressLabel and Refs.progressLabel.Parent then
+            Refs.progressLabel.Text = string.format(
                 "%d/%d | %s | HP: %d%%",
                 snap.CompletedKills,
                 snap.LoopCount,
                 snap.Phase,
                 snap.TargetHpPercent
             )
-            progressLabel.TextColor3 = getPhaseTextColor(snap.Phase)
+            Refs.progressLabel.TextColor3 = getPhaseTextColor(snap.Phase)
         end
 
-        if loopCountBox and loopCountBox.Parent then
+        if Refs.loopCountBox and Refs.loopCountBox.Parent then
             local okFocus, isFocused = pcall(function()
-                return loopCountBox:IsFocused()
+                return Refs.loopCountBox:IsFocused()
             end)
             if not (okFocus and isFocused) then
-                loopCountBox.Text = tostring(snap.LoopCount)
+                Refs.loopCountBox.Text = tostring(snap.LoopCount)
             end
         end
 
-        if hkillBtn and hkillBtn.Parent then
-            hkillBtn.Text = snap.HKillMode and "HKILL MODE: ON" or "HKILL MODE: OFF"
+        if Refs.hkillBtn and Refs.hkillBtn.Parent then
+            Refs.hkillBtn.Text = snap.HKillMode and "HKILL MODE: ON" or "HKILL MODE: OFF"
             setButtonColor(
-                hkillBtn,
-                snap.HKillMode and COLOR_HKILL_ON or COLOR_HKILL_OFF,
+                Refs.hkillBtn,
+                snap.HKillMode and Palette.HKillOn or Palette.HKillOff,
                 animate
             )
         end
 
-        if killLoopToggleBtn and killLoopToggleBtn.Parent then
-            killLoopToggleBtn.Text = snap.Enabled and "KILL LOOP: ON" or "KILL LOOP: OFF"
+        if Refs.killLoopToggleBtn and Refs.killLoopToggleBtn.Parent then
+            Refs.killLoopToggleBtn.Text = snap.Enabled and "KILL LOOP: ON" or "KILL LOOP: OFF"
             setButtonColor(
-                killLoopToggleBtn,
-                snap.Enabled and COLOR_TOGGLE_ON or COLOR_TOGGLE_OFF,
+                Refs.killLoopToggleBtn,
+                snap.Enabled and Palette.ToggleOn or Palette.ToggleOff,
                 animate
             )
         end
@@ -6557,7 +6590,7 @@ do
                 end
                 local nameStr = childObj.Name
                 return nameStr == targetGuiName
-                    or string.sub(nameStr, 1, #LEGACY_GUI_PREFIX) == LEGACY_GUI_PREFIX
+                    or string.sub(nameStr, 1, #Layout.LegacyGuiPrefix) == Layout.LegacyGuiPrefix
             end)
             if okMatch and isMatch then
                 pcall(function()
@@ -6658,7 +6691,7 @@ do
     end
 
     local function getRelativeAnchor(targetObj)
-        local rootPos = screenGui and screenGui.AbsolutePosition or Vector2.new(0, 0)
+        local rootPos = Refs.screenGui and Refs.screenGui.AbsolutePosition or Vector2.new(0, 0)
         local relTopLeft = targetObj.AbsolutePosition - rootPos
         local absSize = targetObj.AbsoluteSize
         local ap = targetObj.AnchorPoint
@@ -6669,10 +6702,10 @@ do
     end
 
     local function setClampedPosition(targetObj, desiredAnchorX, desiredAnchorY)
-        if not screenGui or not targetObj or not targetObj.Parent then
+        if not Refs.screenGui or not targetObj or not targetObj.Parent then
             return
         end
-        local vp = screenGui.AbsoluteSize
+        local vp = Refs.screenGui.AbsoluteSize
         if vp.X <= 0 or vp.Y <= 0 then
             return
         end
@@ -6690,15 +6723,15 @@ do
     end
 
     local function clampGuiToViewport(targetObj)
-        if not screenGui or not targetObj or not targetObj.Parent then
+        if not Refs.screenGui or not targetObj or not targetObj.Parent then
             return
         end
-        local vp = screenGui.AbsoluteSize
+        local vp = Refs.screenGui.AbsoluteSize
         if vp.X <= 0 or vp.Y <= 0 then
             return
         end
         local inset = getGuiInsetOffset()
-        local rootPos = screenGui.AbsolutePosition
+        local rootPos = Refs.screenGui.AbsolutePosition
         local relTopLeft = targetObj.AbsolutePosition - rootPos
         local absSize = targetObj.AbsoluteSize
         local outX = relTopLeft.X < 0 or (relTopLeft.X + absSize.X) > vp.X
@@ -6802,8 +6835,8 @@ do
                             local delta = Vector2.new(inputObj.Position.X, inputObj.Position.Y)
                                 - ctrl.startInputPos
                             local dragThreshold = ctrl.inputType == Enum.UserInputType.Touch
-                                and DRAG_THRESHOLD_TOUCH
-                                or DRAG_THRESHOLD_MOUSE
+                                and Layout.DragThresholdTouch
+                                or Layout.DragThresholdMouse
                             if not ctrl.moved and delta.Magnitude > dragThreshold then
                                 ctrl.moved = true
                                 ctrl.suppressUntil = os.clock() + 0.15
@@ -6855,8 +6888,8 @@ do
                 local currentlyVisible = true
                 if State and State.UIVisible ~= nil then
                     currentlyVisible = State.UIVisible == true
-                elseif mainFrame then
-                    currentlyVisible = mainFrame.Visible
+                elseif Refs.mainFrame then
+                    currentlyVisible = Refs.mainFrame.Visible
                 end
                 UI.SetVisible(not currentlyVisible)
             end
@@ -6864,29 +6897,29 @@ do
     end
 
     local function updateResponsiveLayout()
-        if not screenGui or not screenGui.Parent then
+        if not Refs.screenGui or not Refs.screenGui.Parent then
             return
         end
-        local vp = screenGui.AbsoluteSize
+        local vp = Refs.screenGui.AbsoluteSize
         if vp.X <= 0 or vp.Y <= 0 then
             return
         end
 
         local inset = getGuiInsetOffset()
-        if mainScale and mainScale.Parent then
-            local scaleX = (vp.X - VIEWPORT_MARGIN) / BASE_WIDTH
-            local scaleY = (vp.Y - inset.Y - VIEWPORT_MARGIN) / BASE_HEIGHT
-            mainScale.Scale = math.clamp(math.min(scaleX, scaleY), MIN_SCALE, MAX_SCALE)
+        if Refs.mainScale and Refs.mainScale.Parent then
+            local scaleX = (vp.X - Layout.ViewportMargin) / Layout.BaseWidth
+            local scaleY = (vp.Y - inset.Y - Layout.ViewportMargin) / Layout.BaseHeight
+            Refs.mainScale.Scale = math.clamp(math.min(scaleX, scaleY), Layout.MinScale, Layout.MaxScale)
         end
 
-        clampGuiToViewport(floatingBtn)
-        clampGuiToViewport(mainFrame)
+        clampGuiToViewport(Refs.floatingBtn)
+        clampGuiToViewport(Refs.mainFrame)
 
-        local targetGui = screenGui
+        local targetGui = Refs.screenGui
         task.defer(function()
-            if screenGui == targetGui and targetGui.Parent then
-                clampGuiToViewport(floatingBtn)
-                clampGuiToViewport(mainFrame)
+            if Refs.screenGui == targetGui and targetGui.Parent then
+                clampGuiToViewport(Refs.floatingBtn)
+                clampGuiToViewport(Refs.mainFrame)
             end
         end)
     end
@@ -6899,18 +6932,18 @@ do
                 btnObj.Text = spec.label .. (enabled and ": ON" or ": OFF")
                 setButtonColor(
                     btnObj,
-                    enabled and COLOR_TOGGLE_ON or COLOR_TOGGLE_OFF,
+                    enabled and Palette.ToggleOn or Palette.ToggleOff,
                     animate
                 )
             end
         end
 
-        if killLoopToggleBtn and killLoopToggleBtn.Parent then
+        if Refs.killLoopToggleBtn and Refs.killLoopToggleBtn.Parent then
             local klEnabled = isTaskEnabledSafe("KillLoop")
-            killLoopToggleBtn.Text = klEnabled and "KILL LOOP: ON" or "KILL LOOP: OFF"
+            Refs.killLoopToggleBtn.Text = klEnabled and "KILL LOOP: ON" or "KILL LOOP: OFF"
             setButtonColor(
-                killLoopToggleBtn,
-                klEnabled and COLOR_TOGGLE_ON or COLOR_TOGGLE_OFF,
+                Refs.killLoopToggleBtn,
+                klEnabled and Palette.ToggleOn or Palette.ToggleOff,
                 animate
             )
         end
@@ -6923,10 +6956,10 @@ do
         btn.Name = name
         btn.Size = UDim2.new(0.5, -3, 1, 0)
         btn.Position = pos
-        btn.BackgroundColor3 = COLOR_TAB_INACTIVE
+        btn.BackgroundColor3 = Palette.TabInactive
         btn.BorderSizePixel = 0
         btn.Text = defaultText
-        btn.TextColor3 = COLOR_TAB_TEXT_INACTIVE
+        btn.TextColor3 = Palette.TabTextInactive
         btn.Font = Enum.Font.GothamBold
         btn.TextSize = 11
         btn.AutoButtonColor = false
@@ -6937,7 +6970,7 @@ do
         accent.Name = "ActiveAccent"
         accent.Size = UDim2.new(1, -16, 0, 2)
         accent.Position = UDim2.new(0, 8, 1, -3)
-        accent.BackgroundColor3 = COLOR_TOPBAR
+        accent.BackgroundColor3 = Palette.TopBar
         accent.BorderSizePixel = 0
         accent.Visible = false
         accent.Parent = btn
@@ -6947,7 +6980,7 @@ do
         dot.Size = UDim2.new(0, 7, 0, 7)
         dot.AnchorPoint = Vector2.new(1, 0.5)
         dot.Position = UDim2.new(1, -8, 0.5, 0)
-        dot.BackgroundColor3 = COLOR_FLOAT_ACCENT
+        dot.BackgroundColor3 = Palette.FloatAccent
         dot.BorderSizePixel = 0
         dot.Visible = false
         addCorner(dot, UDim.new(1, 0))
@@ -6957,8 +6990,8 @@ do
     end
 
     function UI.UpdateStatus(text)
-        if statusLabel and statusLabel.Parent then
-            statusLabel.Text = " Status: " .. tostring(text)
+        if Refs.statusLabel and Refs.statusLabel.Parent then
+            Refs.statusLabel.Text = " Status: " .. tostring(text)
         end
     end
 
@@ -6967,7 +7000,7 @@ do
     end
 
     function UI.SyncMovementMode()
-        if not modeBtn or not modeBtn.Parent then
+        if not Refs.modeBtn or not Refs.modeBtn.Parent then
             return
         end
         local modeText = "Tween"
@@ -6977,7 +7010,7 @@ do
                 modeText = tostring(resolvedMode)
             end
         end
-        modeBtn.Text = "Mode: " .. modeText
+        Refs.modeBtn.Text = "Mode: " .. modeText
     end
 
     local function setActiveTabInternal(tabName, animate)
@@ -6986,36 +7019,36 @@ do
             State.UIActiveTab = resolvedTab
         end
 
-        local isTasks = resolvedTab == TAB_TASKS
-        if tasksContainer and tasksContainer.Parent then
-            tasksContainer.Visible = isTasks
+        local isTasks = resolvedTab == Layout.TabTasks
+        if Refs.tasksContainer and Refs.tasksContainer.Parent then
+            Refs.tasksContainer.Visible = isTasks
         end
-        if killLoopContainer and killLoopContainer.Parent then
-            killLoopContainer.Visible = not isTasks
-        end
-
-        if tasksTabBtn and tasksTabBtn.Parent then
-            setButtonColor(
-                tasksTabBtn,
-                isTasks and COLOR_TAB_ACTIVE or COLOR_TAB_INACTIVE,
-                animate
-            )
-            tasksTabBtn.TextColor3 = isTasks and COLOR_WHITE or COLOR_TAB_TEXT_INACTIVE
-        end
-        if tasksTabAccent and tasksTabAccent.Parent then
-            tasksTabAccent.Visible = isTasks
+        if Refs.killLoopContainer and Refs.killLoopContainer.Parent then
+            Refs.killLoopContainer.Visible = not isTasks
         end
 
-        if killLoopTabBtn and killLoopTabBtn.Parent then
+        if Refs.tasksTabBtn and Refs.tasksTabBtn.Parent then
             setButtonColor(
-                killLoopTabBtn,
-                (not isTasks) and COLOR_TAB_ACTIVE or COLOR_TAB_INACTIVE,
+                Refs.tasksTabBtn,
+                isTasks and Palette.TabActive or Palette.TabInactive,
                 animate
             )
-            killLoopTabBtn.TextColor3 = (not isTasks) and COLOR_WHITE or COLOR_TAB_TEXT_INACTIVE
+            Refs.tasksTabBtn.TextColor3 = isTasks and Palette.White or Palette.TabTextInactive
         end
-        if killLoopTabAccent and killLoopTabAccent.Parent then
-            killLoopTabAccent.Visible = not isTasks
+        if Refs.tasksTabAccent and Refs.tasksTabAccent.Parent then
+            Refs.tasksTabAccent.Visible = isTasks
+        end
+
+        if Refs.killLoopTabBtn and Refs.killLoopTabBtn.Parent then
+            setButtonColor(
+                Refs.killLoopTabBtn,
+                (not isTasks) and Palette.TabActive or Palette.TabInactive,
+                animate
+            )
+            Refs.killLoopTabBtn.TextColor3 = (not isTasks) and Palette.White or Palette.TabTextInactive
+        end
+        if Refs.killLoopTabAccent and Refs.killLoopTabAccent.Parent then
+            Refs.killLoopTabAccent.Visible = not isTasks
         end
 
         if not isTasks then
@@ -7028,7 +7061,7 @@ do
     end
 
     function UI.SyncKillLoopPlayers()
-        if not playerListFrame or not playerListFrame.Parent then
+        if not Refs.playerListFrame or not Refs.playerListFrame.Parent then
             return
         end
 
@@ -7055,14 +7088,14 @@ do
                 rowBtn.Name = "PlayerRow_" .. tostring(userId)
                 rowBtn.Size = UDim2.new(1, 0, 0, 34)
                 rowBtn.LayoutOrder = idx
-                rowBtn.BackgroundColor3 = isSelected and COLOR_ROW_SELECTED or COLOR_ROW_BG
+                rowBtn.BackgroundColor3 = isSelected and Palette.RowSelected or Palette.RowBg
                 rowBtn.BorderSizePixel = 0
                 rowBtn.Text = ""
                 rowBtn.AutoButtonColor = false
                 addCorner(rowBtn, UDim.new(0, 6))
 
                 local rowStroke = Instance.new("UIStroke")
-                rowStroke.Color = isSelected and COLOR_TOPBAR or COLOR_ROW_STROKE
+                rowStroke.Color = isSelected and Palette.TopBar or Palette.RowStroke
                 rowStroke.Thickness = isSelected and 1.5 or 1
                 rowStroke.Parent = rowBtn
 
@@ -7072,7 +7105,7 @@ do
                 dispLabel.Position = UDim2.new(0, 8, 0, 2)
                 dispLabel.BackgroundTransparency = 1
                 dispLabel.Text = displayName
-                dispLabel.TextColor3 = COLOR_WHITE
+                dispLabel.TextColor3 = Palette.White
                 dispLabel.Font = Enum.Font.GothamBold
                 dispLabel.TextSize = 11
                 dispLabel.TextXAlignment = Enum.TextXAlignment.Left
@@ -7085,7 +7118,7 @@ do
                 userLabel.Position = UDim2.new(0, 8, 0, 18)
                 userLabel.BackgroundTransparency = 1
                 userLabel.Text = "@" .. username
-                userLabel.TextColor3 = COLOR_SUBTEXT
+                userLabel.TextColor3 = Palette.SubText
                 userLabel.Font = Enum.Font.Gotham
                 userLabel.TextSize = 10
                 userLabel.TextXAlignment = Enum.TextXAlignment.Left
@@ -7097,17 +7130,17 @@ do
                 badgeLabel.Size = UDim2.new(0, 62, 0, 18)
                 badgeLabel.AnchorPoint = Vector2.new(1, 0.5)
                 badgeLabel.Position = UDim2.new(1, -6, 0.5, 0)
-                badgeLabel.BackgroundColor3 = COLOR_TOPBAR
+                badgeLabel.BackgroundColor3 = Palette.TopBar
                 badgeLabel.BackgroundTransparency = 0.2
                 badgeLabel.Text = "TARGET"
-                badgeLabel.TextColor3 = COLOR_WHITE
+                badgeLabel.TextColor3 = Palette.White
                 badgeLabel.Font = Enum.Font.GothamBold
                 badgeLabel.TextSize = 9
                 badgeLabel.Visible = isSelected
                 addCorner(badgeLabel, UDim.new(0, 4))
                 badgeLabel.Parent = rowBtn
 
-                rowBtn.Parent = playerListFrame
+                rowBtn.Parent = Refs.playerListFrame
 
                 playerRowItems[userId] = {
                     button = rowBtn,
@@ -7118,15 +7151,16 @@ do
                 local rowConn = rowBtn.Activated:Connect(function()
                     if Core and type(Core.SelectKillLoopTarget) == "function" then
                         pcall(Core.SelectKillLoopTarget, userId)
+                    else
+                        syncKillLoopStateInternal(true)
                     end
-                    syncKillLoopStateInternal(true)
                 end)
                 table.insert(playerRowConns, rowConn)
             end
         end
 
-        if emptyPlayersLabel and emptyPlayersLabel.Parent then
-            emptyPlayersLabel.Visible = rowCount == 0
+        if Refs.emptyPlayersLabel and Refs.emptyPlayersLabel.Parent then
+            Refs.emptyPlayersLabel.Visible = rowCount == 0
         end
     end
 
@@ -7139,8 +7173,8 @@ do
         if State then
             State.UIVisible = isVisible
         end
-        if mainFrame and mainFrame.Parent then
-            mainFrame.Visible = isVisible
+        if Refs.mainFrame and Refs.mainFrame.Parent then
+            Refs.mainFrame.Visible = isVisible
         end
     end
 
@@ -7161,34 +7195,34 @@ do
             table.clear(Connections.UI)
         end
 
-        if screenGui then
-            local targetGui = screenGui
-            screenGui = nil
+        if Refs.screenGui then
+            local targetGui = Refs.screenGui
+            Refs.screenGui = nil
             pcall(function()
                 targetGui:Destroy()
             end)
         end
 
-        mainFrame = nil
-        mainScale = nil
-        floatingBtn = nil
-        statusLabel = nil
-        modeBtn = nil
-        tasksTabBtn = nil
-        killLoopTabBtn = nil
-        tasksTabAccent = nil
-        killLoopTabAccent = nil
-        tasksTabDot = nil
-        killLoopTabDot = nil
-        tasksContainer = nil
-        killLoopContainer = nil
-        targetNameLabel = nil
-        progressLabel = nil
-        playerListFrame = nil
-        emptyPlayersLabel = nil
-        loopCountBox = nil
-        hkillBtn = nil
-        killLoopToggleBtn = nil
+        Refs.mainFrame = nil
+        Refs.mainScale = nil
+        Refs.floatingBtn = nil
+        Refs.statusLabel = nil
+        Refs.modeBtn = nil
+        Refs.tasksTabBtn = nil
+        Refs.killLoopTabBtn = nil
+        Refs.tasksTabAccent = nil
+        Refs.killLoopTabAccent = nil
+        Refs.tasksTabDot = nil
+        Refs.killLoopTabDot = nil
+        Refs.tasksContainer = nil
+        Refs.killLoopContainer = nil
+        Refs.targetNameLabel = nil
+        Refs.progressLabel = nil
+        Refs.playerListFrame = nil
+        Refs.emptyPlayersLabel = nil
+        Refs.loopCountBox = nil
+        Refs.hkillBtn = nil
+        Refs.killLoopToggleBtn = nil
         table.clear(taskButtons)
 
         if State then
@@ -7213,11 +7247,11 @@ do
         newGui.IgnoreGuiInset = true
         newGui.DisplayOrder = 9999
 
-        screenGui = newGui
+        Refs.screenGui = newGui
         local mounted = mountScreenGui(newGui)
         local sessionInvalid = Helpers and type(Helpers.IsSessionValid) == "function" and not Helpers.IsSessionValid()
-        if not mounted or screenGui ~= newGui or sessionInvalid then
-            if screenGui == newGui or sessionInvalid then
+        if not mounted or Refs.screenGui ~= newGui or sessionInvalid then
+            if Refs.screenGui == newGui or sessionInvalid then
                 UI.Destroy()
             end
             pcall(function()
@@ -7230,9 +7264,9 @@ do
         newFloat.Name = "FloatingToggle"
         newFloat.Size = UDim2.new(0, 50, 0, 50)
         newFloat.Position = UDim2.new(1, -60, 0.5, -25)
-        newFloat.BackgroundColor3 = COLOR_FLOAT_BG
+        newFloat.BackgroundColor3 = Palette.FloatBg
         newFloat.Text = "GRD-38"
-        newFloat.TextColor3 = COLOR_FLOAT_ACCENT
+        newFloat.TextColor3 = Palette.FloatAccent
         newFloat.Font = Enum.Font.GothamBold
         newFloat.TextSize = 12
         newFloat.Active = true
@@ -7240,25 +7274,25 @@ do
         addCorner(newFloat, UDim.new(1, 0))
 
         local floatStroke = Instance.new("UIStroke")
-        floatStroke.Color = COLOR_FLOAT_ACCENT
+        floatStroke.Color = Palette.FloatAccent
         floatStroke.Thickness = 2
         floatStroke.Parent = newFloat
         newFloat.Parent = newGui
-        floatingBtn = newFloat
+        Refs.floatingBtn = newFloat
 
         local newMain = Instance.new("Frame")
         newMain.Name = "MainFrame"
-        newMain.Size = UDim2.new(0, BASE_WIDTH, 0, BASE_HEIGHT)
+        newMain.Size = UDim2.new(0, Layout.BaseWidth, 0, Layout.BaseHeight)
         newMain.AnchorPoint = Vector2.new(0.5, 0.5)
         newMain.Position = UDim2.new(0.5, 0, 0.5, 0)
-        newMain.BackgroundColor3 = COLOR_BG
+        newMain.BackgroundColor3 = Palette.Bg
         newMain.BorderSizePixel = 0
         newMain.Active = true
         newMain.Visible = not (State and State.UIVisible == false)
         addCorner(newMain, UDim.new(0, 10))
 
         local mainStroke = Instance.new("UIStroke")
-        mainStroke.Color = COLOR_TOPBAR
+        mainStroke.Color = Palette.TopBar
         mainStroke.Transparency = 0.65
         mainStroke.Thickness = 1
         mainStroke.Parent = newMain
@@ -7266,15 +7300,15 @@ do
         local newScale = Instance.new("UIScale")
         newScale.Scale = 1
         newScale.Parent = newMain
-        mainScale = newScale
+        Refs.mainScale = newScale
 
         newMain.Parent = newGui
-        mainFrame = newMain
+        Refs.mainFrame = newMain
 
         local topBar = Instance.new("Frame")
         topBar.Name = "TopBar"
         topBar.Size = UDim2.new(1, 0, 0, 36)
-        topBar.BackgroundColor3 = COLOR_TOPBAR
+        topBar.BackgroundColor3 = Palette.TopBar
         topBar.BorderSizePixel = 0
         topBar.Active = true
         addCorner(topBar, UDim.new(0, 10))
@@ -7286,7 +7320,7 @@ do
         titleLabel.Position = UDim2.new(0, 12, 0, 0)
         titleLabel.BackgroundTransparency = 1
         titleLabel.Text = "Squid Game X | Guard V3.8"
-        titleLabel.TextColor3 = COLOR_WHITE
+        titleLabel.TextColor3 = Palette.White
         titleLabel.Font = Enum.Font.GothamBold
         titleLabel.TextSize = 12
         titleLabel.TextXAlignment = Enum.TextXAlignment.Left
@@ -7297,9 +7331,9 @@ do
         closeBtn.Name = "CloseButton"
         closeBtn.Size = UDim2.new(0, 30, 0, 30)
         closeBtn.Position = UDim2.new(1, -34, 0, 3)
-        closeBtn.BackgroundColor3 = COLOR_CLOSE
+        closeBtn.BackgroundColor3 = Palette.Close
         closeBtn.Text = "X"
-        closeBtn.TextColor3 = COLOR_WHITE
+        closeBtn.TextColor3 = Palette.White
         closeBtn.Font = Enum.Font.GothamBold
         closeBtn.TextSize = 12
         addCorner(closeBtn, UDim.new(0, 6))
@@ -7314,16 +7348,16 @@ do
         newStatus.Name = "StatusLabel"
         newStatus.Size = UDim2.new(1, -24, 0, 28)
         newStatus.Position = UDim2.new(0, 12, 0, 44)
-        newStatus.BackgroundColor3 = COLOR_STATUS_BG
+        newStatus.BackgroundColor3 = Palette.StatusBg
         newStatus.Text = " Status: " .. initialStatus
-        newStatus.TextColor3 = COLOR_STATUS_TEXT
+        newStatus.TextColor3 = Palette.StatusText
         newStatus.Font = Enum.Font.GothamBold
         newStatus.TextSize = 11
         newStatus.TextXAlignment = Enum.TextXAlignment.Left
         newStatus.TextTruncate = Enum.TextTruncate.AtEnd
         addCorner(newStatus, UDim.new(0, 8))
         newStatus.Parent = newMain
-        statusLabel = newStatus
+        Refs.statusLabel = newStatus
 
         -- Sekme Çubuğu ([TASKS] | [KILL LOOP])
         local tabBar = Instance.new("Frame")
@@ -7333,25 +7367,25 @@ do
         tabBar.BackgroundTransparency = 1
         tabBar.Parent = newMain
 
-        tasksTabBtn, tasksTabAccent, tasksTabDot = createTabButton(
+        Refs.tasksTabBtn, Refs.tasksTabAccent, Refs.tasksTabDot = createTabButton(
             tabBar,
             "TasksTabButton",
             UDim2.new(0, 0, 0, 0),
             "TASKS"
         )
-        killLoopTabBtn, killLoopTabAccent, killLoopTabDot = createTabButton(
+        Refs.killLoopTabBtn, Refs.killLoopTabAccent, Refs.killLoopTabDot = createTabButton(
             tabBar,
             "KillLoopTabButton",
             UDim2.new(0.5, 3, 0, 0),
             "KILL LOOP"
         )
 
-        registerConn(tasksTabBtn.Activated:Connect(function()
-            UI.SetActiveTab(TAB_TASKS)
+        registerConn(Refs.tasksTabBtn.Activated:Connect(function()
+            UI.SetActiveTab(Layout.TabTasks)
         end))
 
-        registerConn(killLoopTabBtn.Activated:Connect(function()
-            UI.SetActiveTab(TAB_KILLLOOP)
+        registerConn(Refs.killLoopTabBtn.Activated:Connect(function()
+            UI.SetActiveTab(Layout.TabKillLoop)
         end))
 
         -- ====================================================================
@@ -7363,7 +7397,7 @@ do
         newTasksContainer.Position = UDim2.new(0, 12, 0, 118)
         newTasksContainer.BackgroundTransparency = 1
         newTasksContainer.Parent = newMain
-        tasksContainer = newTasksContainer
+        Refs.tasksContainer = newTasksContainer
 
         for _, spec in ipairs(TASK_SPECS) do
             local taskKey = spec.key
@@ -7371,9 +7405,9 @@ do
             taskBtn.Name = taskKey .. "Button"
             taskBtn.Size = UDim2.new(1, 0, 0, 36)
             taskBtn.Position = UDim2.new(0, 0, 0, spec.posY)
-            taskBtn.BackgroundColor3 = COLOR_TOGGLE_OFF
+            taskBtn.BackgroundColor3 = Palette.ToggleOff
             taskBtn.Text = spec.label .. ": OFF"
-            taskBtn.TextColor3 = COLOR_WHITE
+            taskBtn.TextColor3 = Palette.White
             taskBtn.Font = Enum.Font.GothamBold
             taskBtn.TextSize = spec.textSize
             addCorner(taskBtn, UDim.new(0, 8))
@@ -7393,14 +7427,14 @@ do
         newModeBtn.Name = "ModeButton"
         newModeBtn.Size = UDim2.new(1, 0, 0, 34)
         newModeBtn.Position = UDim2.new(0, 0, 0, 172)
-        newModeBtn.BackgroundColor3 = COLOR_MODE_BG
+        newModeBtn.BackgroundColor3 = Palette.ModeBg
         newModeBtn.Text = "Mode: Tween"
-        newModeBtn.TextColor3 = COLOR_MODE_TEXT
+        newModeBtn.TextColor3 = Palette.ModeText
         newModeBtn.Font = Enum.Font.GothamBold
         newModeBtn.TextSize = 11
         addCorner(newModeBtn, UDim.new(0, 8))
         newModeBtn.Parent = newTasksContainer
-        modeBtn = newModeBtn
+        Refs.modeBtn = newModeBtn
 
         registerConn(newModeBtn.Activated:Connect(function()
             if Core and type(Core.ToggleMovementMode) == "function" then
@@ -7414,9 +7448,9 @@ do
         hintLabel.Name = "HintLabel"
         hintLabel.Size = UDim2.new(1, 0, 0, 56)
         hintLabel.Position = UDim2.new(0, 0, 0, 216)
-        hintLabel.BackgroundColor3 = COLOR_HINT_BG
+        hintLabel.BackgroundColor3 = Palette.HintBg
         hintLabel.Text = "Drag header or GRD-38 to move | RightShift: Toggle"
-        hintLabel.TextColor3 = COLOR_HINT_TEXT
+        hintLabel.TextColor3 = Palette.HintText
         hintLabel.Font = Enum.Font.Gotham
         hintLabel.TextSize = 10
         hintLabel.TextWrapped = true
@@ -7433,14 +7467,14 @@ do
         newKillLoopContainer.BackgroundTransparency = 1
         newKillLoopContainer.Visible = false
         newKillLoopContainer.Parent = newMain
-        killLoopContainer = newKillLoopContainer
+        Refs.killLoopContainer = newKillLoopContainer
 
         -- 1. Hedef & Canlı İlerleme Kartı + Refresh Butonu
         local targetCard = Instance.new("Frame")
         targetCard.Name = "TargetCard"
         targetCard.Size = UDim2.new(1, 0, 0, 44)
         targetCard.Position = UDim2.new(0, 0, 0, 0)
-        targetCard.BackgroundColor3 = COLOR_STATUS_BG
+        targetCard.BackgroundColor3 = Palette.StatusBg
         targetCard.BorderSizePixel = 0
         addCorner(targetCard, UDim.new(0, 8))
         targetCard.Parent = newKillLoopContainer
@@ -7451,13 +7485,13 @@ do
         newTargetName.Position = UDim2.new(0, 8, 0, 3)
         newTargetName.BackgroundTransparency = 1
         newTargetName.Text = "Target: None"
-        newTargetName.TextColor3 = COLOR_WHITE
+        newTargetName.TextColor3 = Palette.White
         newTargetName.Font = Enum.Font.GothamBold
         newTargetName.TextSize = 11
         newTargetName.TextXAlignment = Enum.TextXAlignment.Left
         newTargetName.TextTruncate = Enum.TextTruncate.AtEnd
         newTargetName.Parent = targetCard
-        targetNameLabel = newTargetName
+        Refs.targetNameLabel = newTargetName
 
         local newProgressLabel = Instance.new("TextLabel")
         newProgressLabel.Name = "ProgressLabel"
@@ -7465,21 +7499,21 @@ do
         newProgressLabel.Position = UDim2.new(0, 8, 0, 23)
         newProgressLabel.BackgroundTransparency = 1
         newProgressLabel.Text = "0/5 | IDLE | HP: 0%"
-        newProgressLabel.TextColor3 = COLOR_STATUS_TEXT
+        newProgressLabel.TextColor3 = Palette.StatusText
         newProgressLabel.Font = Enum.Font.GothamBold
         newProgressLabel.TextSize = 10
         newProgressLabel.TextXAlignment = Enum.TextXAlignment.Left
         newProgressLabel.TextTruncate = Enum.TextTruncate.AtEnd
         newProgressLabel.Parent = targetCard
-        progressLabel = newProgressLabel
+        Refs.progressLabel = newProgressLabel
 
         local newRefreshBtn = Instance.new("TextButton")
         newRefreshBtn.Name = "RefreshButton"
         newRefreshBtn.Size = UDim2.new(0, 72, 0, 32)
         newRefreshBtn.Position = UDim2.new(1, -78, 0, 6)
-        newRefreshBtn.BackgroundColor3 = COLOR_MODE_BG
+        newRefreshBtn.BackgroundColor3 = Palette.ModeBg
         newRefreshBtn.Text = "Refresh"
-        newRefreshBtn.TextColor3 = COLOR_MODE_TEXT
+        newRefreshBtn.TextColor3 = Palette.ModeText
         newRefreshBtn.Font = Enum.Font.GothamBold
         newRefreshBtn.TextSize = 11
         addCorner(newRefreshBtn, UDim.new(0, 6))
@@ -7498,10 +7532,10 @@ do
         newPlayerList.Name = "PlayerListFrame"
         newPlayerList.Size = UDim2.new(1, 0, 0, 114)
         newPlayerList.Position = UDim2.new(0, 0, 0, 50)
-        newPlayerList.BackgroundColor3 = COLOR_HINT_BG
+        newPlayerList.BackgroundColor3 = Palette.HintBg
         newPlayerList.BorderSizePixel = 0
         newPlayerList.ScrollBarThickness = 5
-        newPlayerList.ScrollBarImageColor3 = COLOR_TOPBAR
+        newPlayerList.ScrollBarImageColor3 = Palette.TopBar
         newPlayerList.CanvasSize = UDim2.new(0, 0, 0, 0)
         newPlayerList.AutomaticCanvasSize = Enum.AutomaticSize.Y
         newPlayerList.ScrollingDirection = Enum.ScrollingDirection.Y
@@ -7510,7 +7544,7 @@ do
         addCorner(newPlayerList, UDim.new(0, 8))
 
         local listStroke = Instance.new("UIStroke")
-        listStroke.Color = COLOR_ROW_STROKE
+        listStroke.Color = Palette.RowStroke
         listStroke.Thickness = 1
         listStroke.Parent = newPlayerList
 
@@ -7533,22 +7567,22 @@ do
         newEmptyLabel.LayoutOrder = 0
         newEmptyLabel.BackgroundTransparency = 1
         newEmptyLabel.Text = "No other players"
-        newEmptyLabel.TextColor3 = COLOR_HINT_TEXT
+        newEmptyLabel.TextColor3 = Palette.HintText
         newEmptyLabel.Font = Enum.Font.Gotham
         newEmptyLabel.TextSize = 11
         newEmptyLabel.Visible = false
         newEmptyLabel.Parent = newPlayerList
-        emptyPlayersLabel = newEmptyLabel
+        Refs.emptyPlayersLabel = newEmptyLabel
 
         newPlayerList.Parent = newKillLoopContainer
-        playerListFrame = newPlayerList
+        Refs.playerListFrame = newPlayerList
 
         -- 3. Loop Sayısı Kontrolü (Loop:  [-]  [TextBox]  [+])
         local loopRow = Instance.new("Frame")
         loopRow.Name = "LoopControlRow"
         loopRow.Size = UDim2.new(1, 0, 0, 34)
         loopRow.Position = UDim2.new(0, 0, 0, 170)
-        loopRow.BackgroundColor3 = COLOR_STATUS_BG
+        loopRow.BackgroundColor3 = Palette.StatusBg
         loopRow.BorderSizePixel = 0
         addCorner(loopRow, UDim.new(0, 8))
         loopRow.Parent = newKillLoopContainer
@@ -7559,7 +7593,7 @@ do
         loopTitle.Position = UDim2.new(0, 10, 0, 0)
         loopTitle.BackgroundTransparency = 1
         loopTitle.Text = "Loop:"
-        loopTitle.TextColor3 = COLOR_MODE_TEXT
+        loopTitle.TextColor3 = Palette.ModeText
         loopTitle.Font = Enum.Font.GothamBold
         loopTitle.TextSize = 12
         loopTitle.TextXAlignment = Enum.TextXAlignment.Left
@@ -7569,9 +7603,9 @@ do
         newMinusBtn.Name = "LoopMinusButton"
         newMinusBtn.Size = UDim2.new(0, 44, 0, 32)
         newMinusBtn.Position = UDim2.new(1, -162, 0, 1)
-        newMinusBtn.BackgroundColor3 = COLOR_MODE_BG
+        newMinusBtn.BackgroundColor3 = Palette.ModeBg
         newMinusBtn.Text = "-"
-        newMinusBtn.TextColor3 = COLOR_WHITE
+        newMinusBtn.TextColor3 = Palette.White
         newMinusBtn.Font = Enum.Font.GothamBold
         newMinusBtn.TextSize = 16
         addCorner(newMinusBtn, UDim.new(0, 6))
@@ -7581,12 +7615,12 @@ do
         newLoopBox.Name = "LoopCountBox"
         newLoopBox.Size = UDim2.new(0, 60, 0, 32)
         newLoopBox.Position = UDim2.new(1, -112, 0, 1)
-        newLoopBox.BackgroundColor3 = COLOR_BG
+        newLoopBox.BackgroundColor3 = Palette.Bg
         newLoopBox.BorderSizePixel = 0
         newLoopBox.Text = "5"
         newLoopBox.PlaceholderText = "1-99"
-        newLoopBox.TextColor3 = COLOR_WHITE
-        newLoopBox.PlaceholderColor3 = COLOR_HINT_TEXT
+        newLoopBox.TextColor3 = Palette.White
+        newLoopBox.PlaceholderColor3 = Palette.HintText
         newLoopBox.Font = Enum.Font.GothamBold
         newLoopBox.TextSize = 12
         newLoopBox.ClearTextOnFocus = false
@@ -7594,19 +7628,19 @@ do
         addCorner(newLoopBox, UDim.new(0, 6))
 
         local boxStroke = Instance.new("UIStroke")
-        boxStroke.Color = COLOR_ROW_STROKE
+        boxStroke.Color = Palette.RowStroke
         boxStroke.Thickness = 1
         boxStroke.Parent = newLoopBox
         newLoopBox.Parent = loopRow
-        loopCountBox = newLoopBox
+        Refs.loopCountBox = newLoopBox
 
         local newPlusBtn = Instance.new("TextButton")
         newPlusBtn.Name = "LoopPlusButton"
         newPlusBtn.Size = UDim2.new(0, 44, 0, 32)
         newPlusBtn.Position = UDim2.new(1, -46, 0, 1)
-        newPlusBtn.BackgroundColor3 = COLOR_MODE_BG
+        newPlusBtn.BackgroundColor3 = Palette.ModeBg
         newPlusBtn.Text = "+"
-        newPlusBtn.TextColor3 = COLOR_WHITE
+        newPlusBtn.TextColor3 = Palette.White
         newPlusBtn.Font = Enum.Font.GothamBold
         newPlusBtn.TextSize = 16
         addCorner(newPlusBtn, UDim.new(0, 6))
@@ -7633,14 +7667,14 @@ do
         newHKillBtn.Name = "HKillModeButton"
         newHKillBtn.Size = UDim2.new(1, 0, 0, 32)
         newHKillBtn.Position = UDim2.new(0, 0, 0, 210)
-        newHKillBtn.BackgroundColor3 = COLOR_HKILL_OFF
+        newHKillBtn.BackgroundColor3 = Palette.HKillOff
         newHKillBtn.Text = "HKILL MODE: OFF"
-        newHKillBtn.TextColor3 = COLOR_WHITE
+        newHKillBtn.TextColor3 = Palette.White
         newHKillBtn.Font = Enum.Font.GothamBold
         newHKillBtn.TextSize = 11
         addCorner(newHKillBtn, UDim.new(0, 8))
         newHKillBtn.Parent = newKillLoopContainer
-        hkillBtn = newHKillBtn
+        Refs.hkillBtn = newHKillBtn
 
         registerConn(newHKillBtn.Activated:Connect(function()
             if Core and type(Core.ToggleHKillMode) == "function" then
@@ -7653,14 +7687,14 @@ do
         newKillLoopBtn.Name = "KillLoopToggleButton"
         newKillLoopBtn.Size = UDim2.new(1, 0, 0, 34)
         newKillLoopBtn.Position = UDim2.new(0, 0, 0, 246)
-        newKillLoopBtn.BackgroundColor3 = COLOR_TOGGLE_OFF
+        newKillLoopBtn.BackgroundColor3 = Palette.ToggleOff
         newKillLoopBtn.Text = "KILL LOOP: OFF"
-        newKillLoopBtn.TextColor3 = COLOR_WHITE
+        newKillLoopBtn.TextColor3 = Palette.White
         newKillLoopBtn.Font = Enum.Font.GothamBold
         newKillLoopBtn.TextSize = 12
         addCorner(newKillLoopBtn, UDim.new(0, 8))
         newKillLoopBtn.Parent = newKillLoopContainer
-        killLoopToggleBtn = newKillLoopBtn
+        Refs.killLoopToggleBtn = newKillLoopBtn
 
         registerConn(newKillLoopBtn.Activated:Connect(function()
             if Core and type(Core.ToggleTask) == "function" then
@@ -7684,8 +7718,8 @@ do
             local currentlyVisible = true
             if State and State.UIVisible ~= nil then
                 currentlyVisible = State.UIVisible == true
-            elseif mainFrame then
-                currentlyVisible = mainFrame.Visible
+            elseif Refs.mainFrame then
+                currentlyVisible = Refs.mainFrame.Visible
             end
             UI.SetVisible(not currentlyVisible)
         end))
@@ -7700,7 +7734,7 @@ do
 
         local mountedGui = newGui
         task.defer(function()
-            if screenGui == mountedGui and mountedGui.Parent then
+            if Refs.screenGui == mountedGui and mountedGui.Parent then
                 updateResponsiveLayout()
             end
         end)
@@ -7712,7 +7746,7 @@ do
             end
         end
 
-        local initialTab = (State and State.UIActiveTab) or TAB_TASKS
+        local initialTab = (State and State.UIActiveTab) or Layout.TabTasks
         UI.SetVisible(not (State and State.UIVisible == false))
         setActiveTabInternal(initialTab, false)
         syncTogglesInternal(false)
@@ -7736,6 +7770,17 @@ do
         return
     end
 
+    local function safeInit(label, fn, ...)
+        if type(fn) ~= "function" then
+            return false
+        end
+        local ok, err = pcall(fn, ...)
+        if not ok then
+            warn(string.format("[Guard Bootstrap] %s failed: %s", tostring(label), tostring(err)))
+        end
+        return ok
+    end
+
     RuntimeCache.Env.GuardCleanup = Core.Cleanup
 
     Helpers.AddConnection("Core", Services.LocalPlayer.CharacterAdded:Connect(function(char)
@@ -7750,19 +7795,19 @@ do
         end
     end))
 
-    Core.InitPromptCache()
-    Core.InitMovement()
+    safeInit("InitPromptCache", Core.InitPromptCache)
+    safeInit("InitMovement", Core.InitMovement)
     if Services.LocalPlayer.Character then
-        Core.OnCharacterAdded(Services.LocalPlayer.Character)
+        safeInit("OnCharacterAdded", Core.OnCharacterAdded, Services.LocalPlayer.Character)
     end
-    Core.InitPlayerIndicatorCache()
-    if type(Core.InitKillLoop) == "function" then
-        Core.InitKillLoop()
+    safeInit("InitPlayerIndicatorCache", Core.InitPlayerIndicatorCache)
+    safeInit("InitKillLoop", Core.InitKillLoop)
+
+    if not Helpers.IsSessionValid(SessionToken) then
+        return
     end
 
-    if type(UI.Mount) == "function" then
-        UI.Mount()
-    end
+    safeInit("UI.Mount", UI.Mount)
     if not Helpers.IsSessionValid(SessionToken) then
         return
     end
